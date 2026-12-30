@@ -4,6 +4,43 @@ import time
 from unittest.mock import patch
 
 
+def exercise(session,api,window,capture,wait,report):
+    js=window.evaluate_js
+    def click(selector):
+        wait("!!document.querySelector("+json.dumps(selector)+")")
+        js("document.querySelector("+json.dumps(selector)+").click()")
+    wait("!!document.getElementById('demo-begin')")
+    capture('exercise-start.png')
+    assert not session.activation.status()['available']
+    assert not api.call('connection_save',{'endpoint':'https://synthetic.invalid'})['ok']
+    js("document.getElementById('demo-key').value='wrong'")
+    click('#demo-begin')
+    assert not session.agents.list()
+    js("document.getElementById('demo-key').value='demo'")
+    click('#demo-begin')
+    click('#agent-preview')
+    wait("!!document.getElementById('agent-confirm')")
+    assert not session.store.tasks()
+    click('#agent-confirm')
+    wait("!!document.getElementById('agent-inspect')")
+    before=session.agents.list()[0]
+    assert before['budget']['actions']==['qa_action_1']
+    assert session.workspace.jobs()[0]['progress']['next']=='inspect'
+    capture('exercise-stop.png')
+    click('#agent-inspect')
+    wait("document.querySelector('#modal-actions').textContent.includes('接續原工作')")
+    click('#modal-actions .primary')
+    wait("document.getElementById('agent-job-result')?.textContent.includes('97.625%')")
+    after=session.agents.list()[0]
+    assert after['task']['state']=='succeeded' and before['task']['id']==after['task']['id']
+    assert after['budget']['deadline']==before['budget']['deadline']
+    assert after['budget']['actions']==['qa_action_1','qa_action_2']
+    assert len(after['budget']['requests'])==4 and len(session.store.tasks())==1
+    assert after['steps_status'][:2]==before['steps_status'][:2]
+    capture('exercise-result.png')
+    report['checks'].append('isolated_demo_three_fields_plan_confirm_checkpoint_inspect_resume_same_task_receipts_deadline')
+
+
 def journey(session,api,window,capture,wait,report):
     js=window.evaluate_js
     def click(label,scope='body'):
@@ -20,6 +57,15 @@ def journey(session,api,window,capture,wait,report):
     assert js("Array.from(document.querySelectorAll('#navigation [data-page]')).map(n=>n.dataset.page)")==['dialogue','work']
     assert session.dialogue.state(js('window.qaDialogueContext().id'))['mode']=='auto'
     capture('workspace-empty-dark.png')
+    assert fits('#dialogue-examples [data-example=minutes]')
+    value('#dialogue-input','既有稿')
+    js("document.querySelector('#dialogue-examples [data-example=yield]').click()")
+    example=js("document.getElementById('dialogue-input').value")
+    assert example.startswith('既有稿') and 'A01' in example and 'A02' in example
+    assert not js("document.getElementById('draft-length').hidden")
+    assert not session.dialogue.state(js('window.qaDialogueContext().id'))['messages']
+    assert not session.agents.list() and not session.store.tasks()
+    value('#dialogue-input','')
     send('你好')
     wait("document.querySelectorAll('#dialogue-messages article').length===2&&!window.qaDialogueContext().busy")
     assert not session.agents.list() and not session.store.tasks()
@@ -58,6 +104,18 @@ def journey(session,api,window,capture,wait,report):
     capture('workspace-result-light.png')
     nav('work');wait("!!document.getElementById('work-status-filter')")
     assert js("document.getElementById('page-content').textContent.includes('介面調整')")
+    wait("document.querySelector('#page-content .work-progress')?.textContent.includes('最近完成 整理成果')")
+    value('#work-search','zzz-no-match')
+    assert js("document.querySelector('.work-order').hidden&&!document.querySelector('.work-match').hidden")
+    value('#work-search','介面調整')
+    assert js("!document.querySelector('.work-order').hidden")
+    value('#work-search','')
+    js("document.querySelector('.work-count[data-scope=pending]').click()")
+    wait("document.getElementById('work-status-filter').value==='pending'")
+    assert not js("!!document.querySelector('.work-order')")
+    js("document.querySelector('.work-count[data-scope=pending]').click()")
+    wait("document.getElementById('work-status-filter').value==='all' && !!document.querySelector('.work-order')")
+    report['checks'].append('examples_append_draft_only_local_job_search_and_reversible_status_filter')
     click('自動工作','#page-content');wait("document.querySelector('[data-work-tab=schedule]').classList.contains('primary')")
     click('待辦','#page-content');wait("document.querySelector('[data-work-tab=todo]').classList.contains('primary')")
     click('工作','#page-content');wait("!!document.getElementById('work-status-filter')")
@@ -74,6 +132,8 @@ def journey(session,api,window,capture,wait,report):
     skill=session.skills.save_confirm(session.skills.save_preview(method)['token'])
     js('window.qaDialogueNew()');wait('window.qaDialogueContext().id!=='+json.dumps(tid))
     wait("Array.from(document.querySelectorAll('#workspace-skill option')).some(n=>n.value==="+json.dumps(skill['id'])+")")
+    assert fits('#dialogue-examples [data-example=minutes]')
+    capture('workspace-empty-light.png')
     js("document.getElementById('workspace-skill').value="+json.dumps(skill['id'])+";document.getElementById('workspace-skill').dispatchEvent(new Event('change'))")
     send('請整理文字工作報告')
     wait("!!document.querySelector('#agent-job-panel select')&&!window.qaDialogueContext().busy&&!document.getElementById('dialogue-send').disabled")
@@ -101,12 +161,20 @@ def journey(session,api,window,capture,wait,report):
     session.profiles.vault=secrets
     try:
         with patch.object(session.profiles,'respond',side_effect=fixture.activation_reply):
+            assert not session.profiles.data['endpoint']
             js("document.dispatchEvent(new Event('qa-activation-open'))")
             wait("document.getElementById('modal').open&&!!document.getElementById('activation-endpoint')")
+            assert js("Array.from(document.querySelectorAll('#modal-body .activation-setup .field input')).filter(n=>!n.closest('details:not([open])')&&n.getClientRects().length).map(n=>n.id)")==['activation-endpoint','activation-assistant-id','activation-api-key']
+            assert js("document.getElementById('activation-assistant-id').previousElementSibling.textContent")=='Assistant ID'
+            value('#activation-assistant-id','synthetic-ui')
             value('#activation-endpoint','https://synthetic.example.test/v1')
-            value('#activation-assistant-id','synthetic-ui');value('#activation-api-key','synthetic-only')
-            click('保存並繼續','#modal-body')
+            value('#activation-api-key','synthetic-only')
+            js("document.querySelector('#modal-body .activation-setup .primary').scrollIntoView({block:'end'})")
+            capture('workspace-connect.png')
+            click('只保存，稍後檢查','#modal-body')
             wait("!!document.querySelector('.activation-profile')")
+            assert session.profiles.data['endpoint']=='https://synthetic.example.test/v1'
+            assert js("document.querySelector('#modal-body #activation-api-key').value===''")
             assert not fixture.calls
             from tests.test_search_tools import SEARCH_TOOL
             with patch.object(session.profiles,'inspect_assistant',return_value={'search_candidates':[SEARCH_TOOL]}):
@@ -135,7 +203,7 @@ def journey(session,api,window,capture,wait,report):
     wait("document.body.dataset.theme==='dark'")
     window.maximize();time.sleep(.3);capture('workspace-work-dark.png')
     assert fits('#work-status-filter')
-    report['checks'].append('three_field_save_search_policy_before_eight_explicit_synthetic_checks_start_auto_chat_maximized')
+    report['checks'].append('three_field_first_run_save_search_policy_before_eight_explicit_synthetic_checks_start_auto_chat_maximized')
     report['not_tested']=['real_DVC','AD','source_quality','human_usability','physical_IME']
     from diagnostics_smoke import journey as diagnostics_journey
     diagnostics_journey(session,api,window,capture,wait,report)

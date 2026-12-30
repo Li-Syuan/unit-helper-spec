@@ -40,7 +40,8 @@ class SupportTests(unittest.TestCase):
         path=self.root/'logs/events.jsonl';record=json.loads(path.read_text('utf-8'))
         record.update(message=self.secret,endpoint=self.secret,api_key=self.secret,local_path=str(self.root))
         record['frames']=[{'file':'../secret.py','line':1},{'file':str(self.root/'private.py'),'line':1},
-                          {'file':'ui.py','line':12,'locals':self.secret,'source':self.secret}]
+                          {'file':'ui.py','line':11},  # Retired source in an older log.
+                          {'file':'web_app.py','line':12,'locals':self.secret,'source':self.secret}]
         invalid=dict(record,frames={'text':self.secret})
         path.write_text(json.dumps(record)+'\n'+json.dumps(invalid)+'\n'+self.secret+'\n',encoding='utf-8')
         (self.root/'.env').write_text(self.secret);(self.root/'private.sqlite3').write_text(self.secret)
@@ -50,7 +51,7 @@ class SupportTests(unittest.TestCase):
             self.assertEqual(set(archive.namelist()),{'README.txt','diagnostics.json'})
             raw=archive.read('diagnostics.json').decode();report=json.loads(raw)
         self.assertNotIn(self.secret,raw);self.assertNotIn(str(self.root),raw)
-        self.assertEqual(report['events'][0]['frames'],[{'file':'ui.py','line':12}])
+        self.assertEqual(report['events'][0]['frames'],[{'file':'web_app.py','line':12}])
         self.assertEqual(report['company_real'],'not_tested')
         for value in (None,[],dict(record,stage=[]),dict(record,id=123),dict(record,time=self.secret)):
             self.assertIsNone(support.clean_record(value))

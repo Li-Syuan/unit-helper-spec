@@ -31,7 +31,7 @@ mock-assistants.py 只綁定 127.0.0.1，無真實金鑰。正式 App 不允許 
 
 # WebView 開發與部署
 
-直接與間接依賴共 69 個鎖定套件，精確版本以 requirements.lock 為準。主入口 `python -m desktop_app`；備用 `python -m desktop_app --ui tk`。新主畫面統一對話預設離線示範，可明確選AI 助理；進階介面沿用原服務。
+直接與間接依賴共 69 個鎖定套件，精確版本以 requirements.lock 為準。桌面入口為 `python -m desktop_app`，只使用 WebView2。新主畫面統一對話預設離線示範，可明確選AI 助理；進階介面沿用原服務。
 
 Windows需 WebView2 Runtime、.NET Framework 4.6.2以上，依組織流程提供；wheels不包含Windows元件。doctor新增唯讀偵測。缺元件時明示錯誤並提供Tk入口，不降回IE、不改TLS或防毒設定。
 
@@ -61,7 +61,7 @@ HTTPX 使用 Python 系統預設信任庫（Windows ROOT／CA），保留主機�
 
 ## 環境與啟動
 
-Windows x64、**Python 恰好 3.10.4** 完整安裝版，保留 Tcl/Tk 與 pip。使用組織核准直譯器；需要下載時使用 [Python 官方完整安裝程式](https://www.python.org/downloads/release/python-3104/)，不更改系統預設 Python 或 PATH。
+Windows x64、**Python 恰好 3.10.4** 完整安裝版，保留 venv 和 pip。使用組織核准直譯器；需要下載時使用 [Python 官方完整安裝程式](https://www.python.org/downloads/release/python-3104/)，不更改系統預設 Python 或 PATH。
 
 ```powershell
 .\scripts\setup.ps1 -PythonExe 'C:\approved\Python3104\python.exe'
@@ -99,7 +99,7 @@ setup 建立專屬 `.venv`，拒絕覆寫既有環境，不借用其他專案的
 適用於核准索引缺少 Bleach／OpenAI／LangGraph 鎖定版本，或 PowerShell 拒絕執行腳本的環境。不要單獨降版某個套件，只使用根目錄的正式 requirements.lock。
 
 1. 由核准管道帶入正式 ZIP，確認來源及交付 SHA-256；完整解壓到**新的資料夾**。保留組織既有修改與 `.venv`，不要直接覆蓋。
-2. 關閉舊 App。準備組織核准的 Python **恰好 3.10.4 x64** 完整安裝（含 Tk）、WebView2 與 .NET。這些系統元件不含在 wheel 包內。
+2. 關閉舊 App。準備組織核准的 Python **恰好 3.10.4 x64** 完整安裝（含 venv 與 pip）、WebView2 與 .NET。這些系統元件不含在 wheel 包內。
 3. 在新資料夾開啟 CMD，逐行執行，每行成功才繼續：
 
 ```bat
@@ -140,7 +140,7 @@ BAT 直接呼叫固定 Python 腳本，不需要 PowerShell。亦可用同一核
 
 雙擊根目錄 start-app.bat 啟動；create-shortcut.bat 在 Windows 回報的目前使用者桌面建立 QA agent 捷徑，支援重新導向的桌面。捷徑直接執行專案 `.venv/Scripts/pythonw.exe -m desktop_app`，設定工作目錄及正式 ICO，不留下命令列視窗。
 
-建立前檢查直譯器、Tk、PNG／ICO；缺少資源時不覆蓋捷徑。只更新本工具建立的項目，不覆蓋其他程式的同名捷徑。專案搬家並重建環境後，重跑捷徑工具即可；不搬移或刪除個人資料。
+建立前檢查直譯器、WebView2、PNG／ICO；缺少資源時不覆蓋捷徑。只更新本工具建立的項目，不覆蓋其他程式的同名捷徑。專案搬家並重建環境後，重跑捷徑工具即可；不搬移或刪除個人資料。
 
 ```powershell
 .\start-app.bat --check
@@ -154,10 +154,9 @@ powershell.exe -NoProfile -File .\scripts\create-shortcut.ps1 -Destination 'C:\�
 ```powershell
 .\.venv\Scripts\python.exe scripts/doctor.py --human --output artifacts/diagnostics/readiness.json
 .\.venv\Scripts\python.exe scripts/doctor.py --config config.local.json --data-dir artifacts/diagnostic-data
-.\.venv\Scripts\python.exe scripts/display-check.py --output artifacts/diagnostics/display.json
 ```
 
-doctor 檢查 Windows、Python、Tk、依賴／lock、設定、必要變數是否存在、CA 及資料目錄臨時寫入；不讀取使用者 SQLite、不連網。分享報告只含白名單狀態、安全代碼及版本，不含金鑰、帳號、路徑、內部網址或原始錯誤。顯示診斷只收集 DPI、字型、Tk scaling 與視窗尺寸。兩者通過均不等於正式服務已驗收。
+doctor 檢查 Windows、Python、WebView2、.NET、依賴／lock、設定、必要變數是否存在、CA 及資料目錄臨時寫入；不讀取使用者 SQLite、不連網。分享報告只含白名單狀態、安全代碼及版本，不含金鑰、帳號、路徑、內部網址或原始錯誤。本機診斷通過後仍需在組織環境驗收正式服務。
 
 開發與測試採固定檔案和直接參數，不使用編碼 PowerShell 命令、巢狀 Shell 或非必要程序。Norton 成效目前仍為 **未能確認**；測試通過不能證明防毒不再警告。
 
@@ -205,13 +204,7 @@ doctor 檢查 Windows、Python、Tk、依賴／lock、設定、必要變數是�
 
 verify 拒絕空測試、非預期 skip、非零 exit code 或 freeze 與 lock 不符。正式證據存 docs/validation，保留時間與實際範圍，區分 mock、本機真實與組織真實驗證。正式交付才更新 [驗證摘要](VALIDATION.md)、[產品狀態](PROJECT.md) 與接手文件；日常選測不建立新的歷史材料。組織／人工 GUI／IME 等未測項目仍記 not_tested。
 
-若 Windows 剪貼簿實測出現 `OpenClipboard failed`（舊版統一顯示 `clipboard busy`），保留 Windows 錯誤碼。先在互動桌面確認一般應用可複製／貼上，關閉正在占用剪貼簿的操作，再執行下列單項。錯誤碼 5 表示存取遭拒，不能因此直接判定占用、鎖屏或防毒誤報。不讀取／分享現有剪貼簿私有內容，不改防毒或存取政策。
-
-```powershell
-.\scripts\test.ps1 -Suite targeted -Tests tests.test_dialogs.DialogTests.test_long_message_theme_copy_and_close_without_mutation
-```
-
-單項成功只代表該項恢復；依實際修改範圍決定是否加跑其他檢查，不因單項重測自動再跑 full。正式交付或核心變更才用 `scripts/verify.py development` 更新完整證據。失敗仍保留非零結果，不能改用 mock、Tcl 快取、skip 或刪除測試。其他獨立檢查可繼續。
+WebView2 的診斷複製操作可用 `scripts/web-smoke.py --workspace-only` 檢查。測試模擬拒絕存取，確認失敗時仍可預覽和另存。真實剪貼簿與輸入法須在互動桌面另外驗收。若 Windows 回報錯誤，保存錯誤碼，不讀取或分享原有剪貼簿內容。
 
 本機只保留日常使用的 `.venv`。乾淨重建及離線驗證環境完成驗證、保存紀錄並確認沒有程序使用後即清除；需要再次驗證時依鎖檔重建，不長期累積帶版本的環境。既有驗證 JSON 保留歷史實測結果，不代表對應環境仍存在。
 
@@ -246,7 +239,7 @@ powershell.exe -NoProfile -File scripts/export-icon.ps1 -Source desktop_app/asse
 
 真正加 `--live` 可能使用模型額度；不會由 doctor、test 或 App 背景自動執行。只寫暫存帳本，結束清除，不修改原 assistants.json、對話或排程；遠端測試 thread 不自動刪除，依平台保存政策管理。報告只含助理序號、輪數與白名單錯誤，無 ID、URL、回覆或金鑰。此處本機驗證用合成傳輸，真實達哥服務仍 not_tested。
 
-`.\scripts\test.ps1 -Suite targeted -Tests tests.test_workflows,tests.test_workflow_profiles,tests.test_workflow_ui` 不使用真實 API。`.venv/Scripts/python.exe scripts/check-workflows.py` 預設 not_tested、零請求；加 `--live` 才對 Groq 發出最多四次合成請求（規劃、分析、覆核、彙整），暫存資料庫結束即清除，不啟用使用者排程。可加 `--output artifacts/workflow-live.json` 保存白名單結果。組織驗收必須獨立完成，不能把此結果改名當組織證據。
+`.\scripts\test.ps1 -Suite targeted -Tests tests.test_workflows,tests.test_workflow_profiles,tests.test_workflow_presentation` 不使用真實 API。`.venv/Scripts/python.exe scripts/check-workflows.py` 預設 not_tested、零請求；加 `--live` 才對 Groq 發出最多四次合成請求（規劃、分析、覆核、彙整），暫存資料庫結束即清除，不啟用使用者排程。可加 `--output artifacts/workflow-live.json` 保存白名單結果。組織驗收必須獨立完成，不能把此結果改名當組織證據。
 
 ## rc5 診斷與工作區驗證
 

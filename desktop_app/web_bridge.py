@@ -11,6 +11,8 @@ from .gateways import GatewayError
 from .preferences import load_preferences, load_theme, load_color_style, save_appearance, COLOR_STYLES, update_preferences
 from .web_render import render_markdown
 from .files import load_upload, render_csv, render_tsv
+from .activation import davinci_endpoint
+from .office import OFFICE_ACTIONS
 
 
 class WebBridge:
@@ -25,7 +27,7 @@ class WebBridge:
         """The only function exposed to JS; pywebview runs calls on worker threads."""
         try:
             if not isinstance(name,str) or not isinstance(payload or {},dict):raise ValueError('操作格式無效。')
-            if len(json.dumps(payload or {},ensure_ascii=False))>250000:raise ValueError('操作內容過長。')
+            if len(json.dumps(payload or {},ensure_ascii=False))>(500000 if name=="office_analyze" else 250000):raise ValueError('操作內容過長。')
             with self._lock:
                 if self._s.closed:raise ValueError('程式正在關閉。')
                 if self._s.demo_session and (name.startswith('profile_') or name.startswith('search_policy_')
@@ -36,7 +38,7 @@ class WebBridge:
                 if self._closing and name not in {'state','save_draft','dialogue_view_save'}:raise ValueError('程式正在保存並關閉，請勿派發新工作。')
                 handler=self._handlers().get(name)
                 if handler is None:raise ValueError('不支援的操作。')
-                if name not in {'diagnostics_retest','diagnostics_export','workspace_send','workspace_reply','activation_run','activation_route_test','dialogue_send','dialogue_inspect','dialogue_recover','dialogue_retry_unsent','workflow_inspect','workflow_resume','company_probe','order_discuss','order_inspect','order_recover','skill_generate','skill_probe','skill_discuss','skill_inspect','skill_recover','activation_test','continuation_summary','host_close','agent_probe','agent_search_probe','agent_autonomy_probe','agent_reply','agent_inspect','agent_recover'}:
+                if name not in OFFICE_ACTIONS and name not in {'agent_deep_tool','diagnostics_retest','diagnostics_export','workspace_send','workspace_reply','activation_run','activation_route_test','dialogue_send','dialogue_inspect','dialogue_recover','dialogue_retry_unsent','workflow_inspect','workflow_resume','company_probe','order_discuss','order_inspect','order_recover','skill_generate','skill_probe','skill_discuss','skill_inspect','skill_recover','activation_test','continuation_summary','host_close','agent_probe','agent_search_probe','agent_autonomy_probe','agent_reply','agent_inspect','agent_recover'}:
                     return {'ok':True,'data':handler(payload or {})}
             # Provider I/O must not block theme/state/cancellation/close commands.
             return {'ok':True,'data':handler(payload or {})}
@@ -52,6 +54,8 @@ class WebBridge:
     def _handlers(self):
         s=self._s
         return {
+            **{name: (lambda p, action=name: s.office.call(action, p, self._window))
+               for name in OFFICE_ACTIONS},
             'diagnostics_status':lambda p:s.diagnostics.status(**self._diagnostic_target(p)),
             'diagnostics_report':lambda p:s.diagnostics.report(**self._diagnostic_target(p)),
             'diagnostics_export':self._diagnostics_export,
@@ -61,19 +65,27 @@ class WebBridge:
             'workspace_send':lambda p:s.workspace.send(p['id'],p['text'],p['request_id'],p.get('skill_id')),
             'workspace_select':lambda p:s.workspace.select(p['id'],p.get('job_id'),p.get('skill_id')),
             'workspace_reply':lambda p:s.workspace.reply(p['id'],p['job_id'],p['revision'],p.get('text',''),p.get('answers')),
+            'workspace_restart':lambda p:s.workspace.restart(p['source_thread'],p['job_id'],p['prior_task_id'],
+                p['profile_id'],p['goal'],progress=p.get('progress'),**self._agent_options(p)),
             'workspace_choose':lambda p:s.workspace.choose(p['id'],p['request_id'],p['choice']),
-            'activation_run':lambda p:s.activation.run(p['profile_id'],p.get('consent',False)),
+            'activation_run':self._activation_run,
             'activation_route_test':lambda p:s.activation.test(p['profile_id'],p.get('consent',False),routing=True),
             'activation_progress':lambda p:s.activation.progress(p['profile_id']),
             'activation_cancel':lambda p:s.activation.cancel(p['profile_id']),
             'agent_catalog':lambda p:s.agents.catalog(),'agent_list':lambda p:s.agents.list(),
-            'agent_create':lambda p:s.agents.create(p['profile_id'],p['goal'],p.get('source_thread'),p.get('skill_id'),p.get('skill_revision'),p.get('values',{}),p.get('memory_ids',[]),p.get('search',False),p.get('team_ids',[]),p.get('limits'),p.get('autonomous',True),p.get('prior_task_id')),
+            'agent_deep_catalog':lambda p:s.agents.deep.catalog(p['profile_id']),
+            'agent_deep_tool':lambda p:s.agents.deep.preview(p['profile_id'],p['tool_id'],p['parameters'],p.get('consent',False)),
+            'agent_create':lambda p:s.agents.create(p['profile_id'],p['goal'],source_thread=p.get('source_thread'),deep=p.get('deep'),
+                prior_task_id=p.get('prior_task_id'),progress=p.get('progress'),**self._agent_options(p)),
+            'agent_progress_preview':lambda p:s.agents.progress_preview(p['id'],p['stage_ids'],p['prior_task_id'],
+                p['profile_id'],p['goal'],dict(source_thread=p.get('source_thread'),**self._agent_options(p))),
             'agent_state':lambda p:s.agents.state(p['id']),
             'agent_reply':lambda p:s.agents.reply(p['id'],p['revision'],p.get('text',''),p.get('answers',{})),
             'agent_edit':lambda p:s.agents.edit(p['id'],p['revision'],p['steps'],p.get('limits')),
             'agent_preview':lambda p:s.agents.preview(p['id'],p['revision']),
             'agent_confirm':lambda p:s.agents.confirm(p['id'],p['revision'],p.get('consent',False)),
             'agent_cancel':lambda p:s.agents.cancel(p['id']),
+            'agent_pause':lambda p:s.agents.pause(p['id'],p['task_id']),
             'agent_inspect':lambda p:s.agents.inspect(p['id']),'agent_recover':lambda p:s.agents.recover(p['id']),
             'agent_schedule':lambda p:s.agents.schedule(p['id'],p['revision'],p['time_hhmm'],p.get('frequency','daily'),p.get('weekday',0),p.get('reviewed',False),p.get('consent',False)),
             'agent_skill_draft':lambda p:s.agents.skill_draft(p['id']),
@@ -81,6 +93,8 @@ class WebBridge:
             'agent_search_probe':lambda p:s.agents.probe(p['profile_id'],p.get('consent',False),search=True),
             'agent_autonomy_probe':lambda p:s.agents.autonomy_probe(p['profile_id'],p.get('consent',False)),
             'activation_status':lambda p:s.activation.status(),
+            'activation_davinci_endpoint':lambda p:davinci_endpoint(p['endpoint']),
+            'activation_resolve':lambda p:s.activation.resolve(p['assistant_id'],p.get('endpoint')),
             'activation_save':lambda p:s.activation.save(p['assistant_id'],p['api_key'],p.get('endpoint'),p.get('confirm_endpoint_change',False)),
             'activation_test':lambda p:s.activation.test(p['profile_id'],p.get('consent',False)),
             'memory_list':lambda p:s.continuity.memories(p.get('assistant_id')),
@@ -215,6 +229,12 @@ class WebBridge:
             'dialogue_delete_confirm':lambda p:s.dialogue.confirm_delete(p['token']),
         }
 
+    @staticmethod
+    def _agent_options(p):
+        return dict(skill_id=p.get('skill_id'),skill_revision=p.get('skill_revision'),
+                    values=p.get('values',{}),memory_ids=p.get('memory_ids',[]),search=p.get('search',False),
+                    team_ids=p.get('team_ids',[]),limits_value=p.get('limits'),autonomous=p.get('autonomous',True))
+
     def _skill_template(self,p):
         from .skills import TEMPLATE
         return copy.deepcopy(TEMPLATE)
@@ -289,10 +309,8 @@ class WebBridge:
         return dict(author=publisher_info(),text=about_text(),version=__version__)
 
     def _dialogue_catalog(self,p):
-        from .dialogue_contracts import ASSISTANTS,TASK_TYPES
-        provider=self._s.dialogue.provider
-        rows=provider.catalog() if hasattr(provider,'catalog') else copy.deepcopy(ASSISTANTS)
-        rows=[dict(r,automatic=self._s.workspace.allowed(r['id'])) for r in rows]
+        from .dialogue_contracts import TASK_TYPES
+        rows=self._s.workspace.catalog()
         return {'assistants':rows,'task_types':TASK_TYPES[:],
                 'mode_label':'示範模式 · 完全離線','company_enabled':any(r['id'].startswith('company:') for r in rows),
                 'company_fields':['endpoint','API key','assistant_id'],
@@ -302,6 +320,11 @@ class WebBridge:
         result=self._s.cleanup.confirm(p['token'])
         self._transfers.clear();self._previews.clear()
         return result
+
+    def _activation_run(self,p):
+        revision=p.get('revision')
+        if type(revision) is not int:raise ValueError('請重新開啟設定，核對助理版本後再檢查。')
+        return self._s.activation.run(p['profile_id'],p.get('consent',False),expected_revision=revision)
 
     @staticmethod
     def _diagnostic_target(p):
@@ -344,7 +367,7 @@ class WebBridge:
             planners=[{k:v for k,v in row.items() if k in fields} for row in s.profiles.workflow_catalog() if 'planner' in row['workflow']['roles']],
             tasks=s.store.tasks(),plans=s.store.plans(),workflows=[s.workflows.snapshot(r['id']) for r in s.workflows.list(cid)],
             actions=[dict(s.actions.snapshot(a['id']),parse_note=self._parse_notes.get(a['id'],'')) for a in s.actions.list(cid)],catalog=s.queries.catalog(),
-            work_inbox=work_inbox(s),work_jobs=s.workspace.jobs(),todos=s.store.todos(),schedules=s.store.schedules(),notifications=s.store.notifications(),issues=s.store.issues(),
+            office_signal=s.office.routines.signal(),work_inbox=work_inbox(s),work_jobs=s.workspace.jobs(),todos=s.store.todos(),schedules=s.store.schedules(),notifications=s.store.notifications(),issues=s.store.issues(),
             draft=s.store.draft(cid),attachment=self._attachment_info(cid),busy=s.engine.has_inflight(),
             scheduler_error=s.scheduler_error,close_behavior=self._close_behavior({})['value'],settings={'endpoint':s.profiles.data.get('endpoint','') if not s.trial else '',
                 'wire_mode':s.profiles.data.get('wire_mode','unconfigured'),
@@ -448,6 +471,7 @@ class WebBridge:
     def _todo_save(self,p):
         s=self._s
         if p.get('id'):return s.store.update_todo(p['id'],p['title'],p.get('description',''),p.get('due_date') or None,p['state'])
+        if str(p.get('request_id','')).startswith('office:'):raise ValueError('待辦識別保留給辦公流程。')
         return s.store.create_todo(p['title'],p.get('description',''),p.get('due_date') or None,p.get('source_conversation_id'),p['request_id'])
 
     def _query_schedule(self,p):

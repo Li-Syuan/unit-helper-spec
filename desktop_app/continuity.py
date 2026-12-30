@@ -238,7 +238,7 @@ class Continuity:
         with self.lock:
             self.ensure();p=self.consume(token,'continue');old=self.dialogue.state(p['id'])
             if old['revision']!=p['revision'] or p['id'] in self.dialogue._pending:raise ValueError('來源對話已變更，請重新確認。')
-            mode='auto' if self.session.workspace.allowed(p['assistant_id']) else 'chat'
+            mode=self.session.workspace.default_mode(p['assistant_id'])
             return self.dialogue.start(mode,p['assistant_id'],source_thread_id=p['id'],draft_text=p['text'])
 
     def summarize(self,tid,value,assistant_id,consent):

@@ -2,7 +2,7 @@
 
 下載 GitHub **Code → Download ZIP** 並完整解壓，或 clone 專案。本目錄的 `packages/` 包含正式App全部 **69個鎖定wheels**，不依賴另一個試驗資料夾、Release或Git LFS。
 
-前置條件：Windows x64、核准的 **Python恰好3.10.4完整版**（含Tk、venv、pip）、WebView2 Runtime及.NET Framework4.6.2以上。這些前置軟體不在wheels內。
+前置條件：Windows x64、核准的 **Python恰好3.10.4完整版**（含 venv 及 pip）、WebView2 Runtime及.NET Framework4.6.2以上。這些前置軟體不在wheels內。
 
 在專案根目錄以CMD執行（將路徑換成實際核准Python）：
 

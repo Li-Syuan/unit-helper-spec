@@ -1,23 +1,23 @@
 {
-  "recorded_at_utc": "2026-10-24T17:23:30.722710+00:00",
+  "recorded_at_utc": "2026-12-29T15:01:22.930443+00:00",
   "python": "3.10.4",
   "architecture_bits": 64,
   "suite": "full",
-  "passed": false,
-  "status": "failed",
-  "discovered": 652,
-  "selected": 652,
-  "seconds": 346.1091,
+  "passed": true,
+  "status": "passed",
+  "discovered": 658,
+  "selected": 658,
+  "seconds": 225.3243,
   "company_real": "not_tested",
   "webview_smoke": "not_tested",
   "environment": ".venv/Scripts/python.exe",
   "result": {
-    "passed": false,
-    "count": 652,
-    "seconds": 343.7267,
+    "passed": true,
+    "count": 658,
+    "seconds": 212.5265,
     "skipped": 0,
     "failures": 0,
-    "errors": 1,
+    "errors": 0,
     "expected_failures": 0,
     "unexpected_successes": 0,
     "status": "completed"
@@ -29,7 +29,7 @@
         "scripts/doctor.py"
       ],
       "exit_code": 0,
-      "seconds": 0.166
+      "seconds": 1.1007
     },
     {
       "command": [
@@ -39,7 +39,7 @@
         "check"
       ],
       "exit_code": 0,
-      "seconds": 0.6383
+      "seconds": 2.5884
     },
     {
       "command": [
@@ -50,7 +50,7 @@
         "--all"
       ],
       "exit_code": 0,
-      "seconds": 0.345,
+      "seconds": 2.2092,
       "matches_lock": true
     },
     {
@@ -60,15 +60,9 @@
         "--suite",
         "full"
       ],
-      "exit_code": 1,
-      "seconds": 343.7267
+      "exit_code": 0,
+      "seconds": 212.5265
     }
   ],
-  "remaining_error": {
-    "test": "tests.test_dialogs.DialogTests.test_long_message_theme_copy_and_close_without_mutation",
-    "safe_code": "WINDOWS_CLIPBOARD_ACCESS_DENIED",
-    "windows_error": 5,
-    "root_cause": "unconfirmed"
-  },
   "raw_output": "retained_locally_not_published"
 }

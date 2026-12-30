@@ -6,11 +6,17 @@ import threading
 import time
 from pathlib import Path
 
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+ROOT=Path(__file__).resolve().parents[1]
+APP=Path(sys.argv[sys.argv.index('--package')+1]).resolve() if '--package' in sys.argv else ROOT
+sys.path[:0]=[str(APP),str(ROOT)]
 import webview
+from desktop_app import web_app
 from desktop_app.web_app import application_html
 from desktop_app.web_session import WebSession
 from desktop_app.web_bridge import WebBridge
+
+if Path(web_app.__file__).resolve().parents[1]!=APP:
+    raise RuntimeError('WebView smoke loaded another copy of the app.')
 
 
 def agent_followup_journey(session,api,window,capture,wait,report):
@@ -27,7 +33,8 @@ def agent_followup_journey(session,api,window,capture,wait,report):
         if not session.engine.has_inflight():break
         time.sleep(.05)
     job=session.agents.state(job['id']);assert job['state']=='ready'
-    fixture=copy.deepcopy(job);fixture['task']={'id':'ui-fixture-only','state':'failed','error':'AGENT_NEEDS_INPUT：缺少指定資料。','result':{'report':''}}
+    fixture=copy.deepcopy(job);fixture['next_action']='supplement'
+    fixture['task']={'id':'ui-fixture-only','state':'failed','error':'AGENT_NEEDS_INPUT：缺少指定資料。','result':{'report':''}}
     def show(value):js('window.qaAgentUI.show('+json.dumps(value,ensure_ascii=False)+')')
     show(fixture);wait("!!document.getElementById('agent-restart-draft')")
     before=(len(session.agents.list()),len(session.store.tasks()))
@@ -38,13 +45,15 @@ def agent_followup_journey(session,api,window,capture,wait,report):
     assert js("document.getElementById('agent-skill').value")==skill['id']
     assert js("document.querySelectorAll('.agent-memory-choices input:checked').length")==0
     assert before==(len(session.agents.list()),len(session.store.tasks())),'restart_draft_dispatched'
-    assert js("document.getElementById('agent-job-panel').textContent.includes('不帶入舊成果、記憶、批准或排程')")
+    assert js("document.getElementById('agent-job-panel').textContent.includes('舊成果、記憶、批准與排程不會自動帶入')")
+    assert not js("!!document.getElementById('agent-pick-progress')"),'fixed_work_has_no_staged_receipts'
     capture('agent-restart-draft.png')
     fixture['skill']['revision']+=1;fixture['task']['error']='AGENT_REQUEST_LIMIT：已達本機上限。'
     show(fixture);js("document.getElementById('agent-restart-draft').click()")
     wait("!!document.getElementById('agent-create')")
     assert js("document.getElementById('agent-skill').value")==''
     assert js("document.getElementById('agent-job-panel').textContent.includes('未自動選用其他版本')")
+    fixture['next_action']=None
     fixture['task']['error']='RUN_OUTCOME_UNKNOWN：送出結果未明，不可重送。';show(fixture)
     assert js("!document.getElementById('agent-restart-draft')"),'unknown_send_shortcut_offered'
     assert before==(len(session.agents.list()),len(session.store.tasks()))
@@ -76,13 +85,21 @@ def agent_journey(session,api,window,capture,wait,report):
     def answer(label,value):
         js(f"(()=>{{const label=Array.from(document.querySelectorAll('#agent-job-panel label')).find(n=>n.textContent==={json.dumps(label)});const input=document.getElementById(label.htmlFor);input.value={json.dumps(value)};input.dispatchEvent(new Event('input',{{bubbles:true}}));}})()")
     def legacy():js("document.getElementById('agent-execution-mode').value='fixed';document.getElementById('agent-execution-mode').dispatchEvent(new Event('change'))")
+    def open_manual_history():
+        # Manual work is under More tools in the two-entry workspace.
+        if not js("!document.getElementById('dialogue-page').hidden && document.getElementById('dialogue-page').classList.contains('agent-mode')"):
+            js("document.dispatchEvent(new Event('qa-agent-open'))")
+            wait("!!document.getElementById('agent-create')&&!document.getElementById('dialogue-page').hidden")
+        click('#agent-history')
+        wait("document.getElementById('dialogue-page').classList.contains('agent-mode') && !!document.getElementById('agent-job-search')?.getClientRects().length")
+    original_thread=js('window.qaDialogueContext().id')
     put('#dialogue-input','保留中的合成聊天草稿')
     click('#dialogue-agent-mode');wait("!!document.getElementById('agent-create')")
     assert js("document.getElementById('agent-execution-mode').value")=='autonomous'
     legacy()
     assert js("document.getElementById('dialogue-input').value")=='保留中的合成聊天草稿'
     put('#agent-goal','將合成工作筆記整理成重點，不編造期限。')
-    click('#dialogue-chat-mode');wait("document.getElementById('modal').open")
+    click('#agent-back');wait("document.getElementById('modal').open")
     text_button('返回工作編輯');wait("!document.getElementById('modal').open")
     assert js("document.getElementById('agent-goal').value")=='將合成工作筆記整理成重點，不編造期限。'
     assert js("document.getElementById('dialogue-page').classList.contains('agent-mode')")
@@ -95,7 +112,7 @@ def agent_journey(session,api,window,capture,wait,report):
     put('#agent-limit-supplements','0');click('#agent-edit-save');wait("!!document.getElementById('agent-confirm')")
     assert not session.store.tasks(),'agent_preview_dispatched'
     wait("(()=>{const r=document.getElementById('agent-confirm').getBoundingClientRect();return r.top>=0&&r.bottom<=innerHeight;})()")
-    assert js("!document.querySelector('#navigation [data-page=dialogue]').classList.contains('active') && document.getElementById('agent-jobs-nav').classList.contains('active')"),'agent_navigation_double_selected'
+    assert js("document.querySelectorAll('#navigation .active').length===0 && document.getElementById('dialogue-page').classList.contains('agent-mode') && document.getElementById('dialogue-agent-mode').classList.contains('active')"),'agent_navigation_double_selected'
     capture('agent-preview-dark.png')
     click('#agent-confirm');wait("!!document.getElementById('agent-save-skill')")
     first=session.agents.list()[0];assert first['task']['state']=='succeeded'
@@ -105,9 +122,11 @@ def agent_journey(session,api,window,capture,wait,report):
     click('#agent-save-skill');wait("document.getElementById('modal').open")
     assert not session.skills.list(),'skill_draft_autosaved'
     text_button('取消');wait("!document.getElementById('modal').open")
-    click('#dialogue-chat-mode');wait("!document.getElementById('dialogue-page').classList.contains('agent-mode')")
+    click('#agent-back');wait("!document.getElementById('dialogue-page').classList.contains('agent-mode') && !document.getElementById('agent-back').disabled")
+    assert js('window.qaDialogueContext().id')==original_thread
     assert js("document.getElementById('dialogue-input').value")=='保留中的合成聊天草稿'
-    click('#agent-jobs-nav');wait("!!document.getElementById('agent-job-search')")
+    open_manual_history()
+    assert js('window.qaDialogueContext().id')==original_thread
     text_button('開啟工作','#agent-job-panel');wait("!!document.getElementById('agent-save-skill')")
     report['checks'].append('agent_chat_draft_preserved_mode_guard_ime_preview_edit_single_confirmation_result_and_reopen')
     click('#agent-new');wait("!!document.getElementById('agent-create')")
@@ -180,13 +199,21 @@ def agent_journey(session,api,window,capture,wait,report):
                     js("document.getElementById('agent-restart-draft').scrollIntoView({block:'center'})")
                     assert js("(()=>{const r=document.getElementById('agent-restart-draft').getBoundingClientRect();return r.top>=0&&r.bottom<=innerHeight;})()"),'agent_failure_action_unreachable'
         # Settings opens consent before three synthetic no-tool capability calls.
-        js("document.dispatchEvent(new CustomEvent('qa-navigate',{detail:'settings'}))")
-        wait("!!document.querySelector('.activation-work-check')")
-        before=len(calls);text_button('測試工作格式（最多三次）','.activation-work-check');wait("!!document.getElementById('agent-probe-confirm')")
+        js("window.qaSkillUI.navigate('settings')")
+        work='.connection-diagnostics[data-profile-id="'+pid+'"] [data-diagnostic-check=work]'
+        wait("!!document.querySelector("+json.dumps(work+' [data-diagnostic-action=retest]')+")")
+        before=len(calls);click(work+' [data-diagnostic-action=retest]')
+        consent=work+' [data-diagnostic-consent=work]'
+        wait("!!document.querySelector("+json.dumps(consent)+")")
         assert len(calls)==before
-        click('#agent-probe-confirm');wait("document.getElementById('modal-title').textContent==='工作能力檢查結果'")
+        click(consent);click(work+' [data-diagnostic-action=confirm-retest]')
+        # Existing role evidence can show passed before the new probe actually runs.
+        for _ in range(150):
+            if len(calls)-before>=3:break
+            time.sleep(.05)
+        wait("!document.querySelector("+json.dumps(consent)+") && document.querySelector("+json.dumps(work)+")?.dataset.diagnosticStatus==='passed'")
         assert len(calls)-before==3 and all(not c['search_authorized'] for c in calls[before:])
-        text_button('關閉');click('#agent-jobs-nav');wait("!!document.getElementById('agent-job-search')")
+        open_manual_history()
         text_button('開啟工作','#agent-job-panel');wait("!!document.getElementById('agent-restart-draft')")
         assert js("!document.getElementById('agent-inspect')"),'reopened_local_limit_recovery_offered'
         assert js("document.getElementById('connection').textContent.includes('合成工作助理')"),'reopened_agent_label_mismatched'
@@ -194,7 +221,7 @@ def agent_journey(session,api,window,capture,wait,report):
     # Reopen the earlier successful demo job through the same visible history
     # controls users have; taking screenshots must not start another execution.
     before=len(session.store.tasks())
-    click('#agent-jobs-nav');wait("!!document.getElementById('agent-job-search')")
+    open_manual_history()
     put('#agent-job-search',first['goal'])
     text_button('開啟工作','#agent-job-panel');wait("!!document.getElementById('agent-save-skill')")
     assert len(session.store.tasks())==before,'reopen_for_capture_dispatched'
@@ -247,10 +274,14 @@ def autonomous_journey(session,api,window,capture,wait,report):
         if context.get('search_authorized'):
             from desktop_app.assistant_sessions import AssistantSessions
             from desktop_app.assistants_gateway import session_context
+            from desktop_app.search_tools import fingerprint
             key,rid,_,_=session_context(binding,purpose,context)
             # Explicit synthetic tool receipt, only inside the temporary smoke workspace.
+            source='https://example.test/current' if '補查當日' in data['instruction'] else 'https://example.test/old'
+            tool_call={'state':'completed','id':'synthetic-search','name':SEARCH_TOOL['name'],'result':source}
             AssistantSessions(session.store.path.with_name('assistant-sessions.sqlite3')).save(key,{'thread_id':'synthetic-ui'},rid,
-                {'state':'completed','tool_batches':[{'submit_state':'submitted','calls':[{'state':'completed','id':'synthetic-search'}]}]})
+                {'state':'completed','search_fingerprint':fingerprint(data['approved_scope']['search_tools']),
+                 'tool_batches':[{'submit_state':'submitted','calls':[tool_call]}]})
             if context.get('reserve_tool_round'):context['reserve_tool_round']('synthetic-search-return')
         if binding['profile_id']==other:text='分析已完成；來源日期與限制已列出，仍需人工核對。'
         elif '補查當日' in data.get('instruction',''):text='日期已核對：合成當日來源 https://example.test/current'
@@ -259,17 +290,20 @@ def autonomous_journey(session,api,window,capture,wait,report):
         return dumps({'text':text,'facts':{}})
     with patch.object(p,'respond',side_effect=respond),patch('httpx.Client.send',side_effect=AssertionError('network_not_allowed')):
         api.call('appearance',{'theme':'dark'});js("document.body.dataset.theme='dark'")
-        js("document.dispatchEvent(new CustomEvent('qa-navigate',{detail:'settings'}))")
-        wait("Array.from(document.querySelectorAll('.activation-work-check')).some(n=>n.textContent.includes('合成自主助理'))")
-        js("Array.from(document.querySelectorAll('.activation-work-check')).find(n=>n.textContent.includes('合成自主助理')).querySelectorAll('button')[1].click()")
+        click('#workspace-more')
+        text_button('手動交辦工作','#modal-body')
+        wait("!!document.getElementById('agent-create')")
+        js(f"document.getElementById('agent-profile').value={json.dumps(pid)};document.getElementById('agent-profile').dispatchEvent(new Event('change'))")
+        wait("!!document.getElementById('agent-autonomy-check')")
+        click('#agent-autonomy-check')
         wait("!!document.getElementById('agent-probe-confirm')");assert not calls
         click('#agent-probe-confirm');wait("document.getElementById('modal-title').textContent==='工作能力檢查結果'")
         assert len(calls)==3 and all(c[0]=='workflow_plan' and not c[2].get('search_authorized') for c in calls),'autonomy_probe_bounds'
         assert session.skills.proof(pid,binding['revision'])['roles'].count('autonomous')==1
         wait("Array.from(document.querySelectorAll('#modal-actions button')).some(b=>b.textContent==='關閉')")
         text_button('關閉');wait("!document.getElementById('modal').open")
-        click('#agent-jobs-nav');wait("!!document.getElementById('agent-job-search')")
-        click('#agent-new');wait("!!document.getElementById('agent-create')")
+        # Continue on the original form. The assistant selection is an unsaved edit.
+        wait("!!document.querySelector('#agent-create:enabled') && document.getElementById('agent-profile').value==="+json.dumps(pid))
         assert js("document.getElementById('agent-execution-mode').value")=='autonomous'
         js(f"document.getElementById('agent-profile').value={json.dumps(pid)};document.getElementById('agent-profile').dispatchEvent(new Event('change'));document.getElementById('agent-search').checked=true;Array.from(document.querySelectorAll('[data-team-id]')).find(n=>n.dataset.teamId==={json.dumps(other)}).checked=true")
         put('#agent-goal','整理當日台美市場資訊，核對日期及來源。')
@@ -294,9 +328,27 @@ def autonomous_journey(session,api,window,capture,wait,report):
             assert js("(()=>{const r=document.getElementById('agent-save-skill').getBoundingClientRect();return r.top>=0&&r.bottom<=innerHeight;})()")
         window.maximize();time.sleep(.3);capture('autonomy-maximized.png')
         report['checks'].append('autonomy_explicit_three_call_probe_default_mode_authority_preview_adaptive_search_synthetic_receipts_selected_delegate_compose_budget_and_themes')
-        stuck=True;click('#agent-new');wait("!!document.getElementById('agent-create')")
-        js(f"document.getElementById('agent-profile').value={json.dumps(pid)};document.getElementById('agent-profile').dispatchEvent(new Event('change'));document.getElementById('agent-search').checked=true")
-        put('#agent-goal','合成無進展案例，保留當日來源限制');click('#agent-create');wait("!!document.getElementById('agent-preview')")
+        # Hold the first optional memory response while the person chooses a
+        # profile and submits a goal. Loading optional data must not eat clicks.
+        js("""(()=>{
+          const ui=window.qaSkillUI,call=ui.call;
+          window.qaRestoreMemory=()=>{ui.call=call;window.qaReleaseMemory?.();};
+          ui.call=async(name,payload)=>{
+            if(name!=='memory_list'||window.qaReleaseMemory)return call(name,payload);
+            const data=await call(name,payload);
+            await new Promise(resolve=>window.qaReleaseMemory=resolve);
+            return data;
+          };
+        })()""")
+        try:
+            stuck=True;click('#agent-new')
+            wait("!!window.qaReleaseMemory && !!document.querySelector('#agent-create:enabled')")
+            js(f"document.getElementById('agent-profile').value={json.dumps(pid)};document.getElementById('agent-profile').dispatchEvent(new Event('change'));document.getElementById('agent-search').checked=true")
+            put('#agent-goal','合成無進展案例，保留當日來源限制')
+            click('#agent-create');wait("!!document.getElementById('agent-preview')")
+        finally:
+            js("window.qaRestoreMemory();delete window.qaRestoreMemory;delete window.qaReleaseMemory;void 0")
+        report['checks'].append('optional_memory_delay_did_not_block_planning')
         click('#agent-preview');wait("!!document.getElementById('agent-confirm')");click('#agent-confirm');wait("!!document.getElementById('agent-restart-draft')")
         stopped=session.agents.list()[0];assert 'AGENT_NO_PROGRESS' in stopped['task']['error']
         before=len(calls);count=len(session.store.tasks());click('#agent-restart-draft');wait("!!document.getElementById('agent-create')")
@@ -654,6 +706,169 @@ def v1_journey(session,api,window,capture,wait,report):
     report['not_tested']=['company_api','real_two_turn_activation','AD','human_usability','physical_IME','clipboard']
 
 
+def deep_journey(session, api, window, capture, wait, report):
+    """Exercise the real local tools and runner with an isolated demo profile."""
+    js = window.evaluate_js
+
+    def click(selector):
+        target = f'document.querySelector({json.dumps(selector)})'
+        wait(f'!!{target}?.getClientRects().length && !{target}.disabled')
+        js(f"{target}.scrollIntoView({{block:'nearest'}});{target}.click()")
+
+    def fill(selector, value):
+        js(f"""(()=>{{
+            const input=document.querySelector({json.dumps(selector)});
+            input.value={json.dumps(value)};
+            input.dispatchEvent(new Event('input',{{bubbles:true}}));
+            input.dispatchEvent(new Event('change',{{bubbles:true}}));
+        }})()""")
+
+    def screenshot(name, selector=None):
+        if selector:
+            js(f"document.querySelector({json.dumps(selector)}).scrollIntoView({{block:'center'}})")
+        time.sleep(.2)
+        assert js("""['#dialogue-scroll','.deep-form','.deep-progress','.work-tabs','#deepFromChat','#deepFromJobs']
+                  .map(s=>document.querySelector(s)).filter(n=>n?.getClientRects().length)
+                  .every(n=>n.scrollWidth<=n.clientWidth+1 && n.getBoundingClientRect().right<=innerWidth+1)"""), name
+        capture(name+'.png')
+
+    report['not_tested'] = ['company_api', 'AD', 'actual_overnight_run', 'human_usability', 'physical_IME']
+    goal = '核對兩條試產線的數量合計與差額，列出資料限制及待確認事項。'
+    wait("!!window.qaDialogueContext().id && !document.querySelector('#modal').open")
+    assert js('window.qaDialogueContext().assistant_id') == 'demo-general'
+    fill('#dialogue-input', goal)
+    screenshot('entry')
+    click('#deepFromChat')
+    wait("!!document.getElementById('deepTool')")
+    assert js("document.querySelector('#agent-goal').value") == goal
+    assert js("document.querySelector('#agent-profile').value==='demo' && document.querySelector('#agent-execution-mode').value==='deep'")
+    assert js("['deepHours','deepParallel','deepRounds'].map(id=>document.getElementById(id).value).join('/')==='24/3/3' && document.querySelector('#deepLearn').checked")
+    assert not session.agents.list() and not session.store.tasks()
+    screenshot('settings', '.deep-choices')
+    report['checks'].append('draft_copied_demo_target_defaults_no_planning')
+
+    fill('#deepHours', '48')
+    fill('#deepParallel', '2')
+    fill('#deepRounds', '2')
+    fill('#deepTool', 'query:DEMO01')
+    click('#deepPreviewTool')
+    wait("!!document.querySelector('#deepToolResult .plain-text')")
+    assert '示範' in js("document.querySelector('#deepToolResult .plain-text').textContent")
+    fill('#deepTool', 'numbers')
+    fill('#deepParam-values', '10 25\n13 23')
+    click('#deepPreviewTool')
+    wait("!!document.querySelector('#deepToolResult .plain-text')")
+    fill('#deepParam-values', '10 25\n12 23')
+    assert not js("!!document.querySelector('#deepToolResult .plain-text')")
+    click('#agent-create')
+    wait("!!document.querySelector('#deepToolResult .error')")
+    assert not session.agents.list() and not session.store.tasks()
+    click('#deepPreviewTool')
+    wait("!!document.querySelector('#deepToolResult .plain-text')")
+    summary = js("document.querySelector('#deepToolResult .plain-text').textContent")
+    assert 'A 合計 22' in summary and 'B 合計 48' in summary and '26' in summary
+    assert not js("!!document.querySelector('#deepToolResult .error')")
+    screenshot('numbers', '.deep-tools')
+    report['checks'].append('demo_query_precise_numbers_invalidate_modified_input_no_task')
+
+    click('#agent-create')
+    click('#agent-preview')
+    wait("!!document.querySelector('.agent-approval .deep-scope')")
+    scope = js("document.querySelector('.agent-approval').textContent")
+    assert all(part in scope for part in (summary, '48 小時', '2 路', '2 輪', '120', '160', 'A2A'))
+    assert not session.store.tasks() and len(session.agents.list()) == 1
+    screenshot('approval', '.agent-approval')
+    report['checks'].append('explicit_approval_scope_and_tool_summary_before_execution')
+    # Gate one demo response so the UI can request a pause before round two.
+    # All task state, receipts, checkpoints and recovery are the real services.
+    from unittest.mock import patch
+    from desktop_app import deep_run
+    entered, release = threading.Event(), threading.Event()
+    original_demo = deep_run._demo
+
+    def slow_review(spec, step):
+        if step['action']=='assess' and step['round']==1:
+            entered.set()
+            assert release.wait(45)
+        return original_demo(spec, step)
+
+    with patch.object(deep_run, '_demo', slow_review):
+        try:
+            click('#agent-confirm')
+            assert entered.wait(10)
+            click('#agent-pause')
+            wait("document.querySelector('.deep-pause-note')?.textContent.includes('已要求')")
+            pending, = session.agents.list()
+            assert pending['task']['state']=='running' and pending['task']['payload']['pause_requested']
+            assert not js("!!document.querySelector('#agent-pause')")
+        finally:
+            release.set()
+    wait("!!document.querySelector('#agent-inspect') && document.querySelector('.deep-pause-note')?.textContent.includes('已保存進度')")
+    paused, = session.agents.list()
+    assert paused['task']['state']=='paused' and len(paused['steps_status'])==4
+    assert not js("!!document.querySelector('.agent-result-text')") and js("!!document.querySelector('#agent-cancel')")
+    screenshot('paused', '#agent-job-heading')
+    click('#navigation [data-page=work]')
+    fill('#work-status-filter', 'stopped')
+    wait("document.querySelector('.work-order')?.textContent.includes('已暫停')")
+    fill('#work-status-filter', 'attention')
+    wait("document.querySelector('.work-order')?.textContent.includes('接續')")
+    screenshot('handoff')
+    fill('#work-status-filter', 'all')
+    click('.work-order button')
+    wait("!!document.querySelector('#agent-inspect') && !document.querySelector('#dialogue-page').hidden")
+    click('#agent-brief-open')
+    wait("!!document.querySelector('#agent-brief .deep-draft')")
+    assert js("document.querySelector('#agent-brief').textContent.includes('尚未完成驗收') && !!document.querySelector('#agent-brief .deep-replan')")
+    screenshot('brief')
+    click('#modal-close')
+    click('#agent-inspect')
+    wait("!!document.querySelector('#agent-resume')")
+    assert session.agents.list()[0]['budget']==paused['budget']
+    click('#agent-resume')
+    wait("!!document.querySelector('.agent-result-text') && document.querySelectorAll('.deep-round').length===2")
+    assert len(session.store.tasks()) == 1
+    job, = session.agents.list()
+    assert job['task']['id']==paused['task']['id'] and job['budget']['deadline']==paused['budget']['deadline']
+    assert job['budget']['requests'][:4]==paused['budget']['requests'] and len(job['budget']['requests'])==8
+    report['checks'].append('pause_after_batch_reopen_draft_and_gaps_resume_original_task_deadline_and_budget')
+    assert job['authority']['version'] == 3 and job['task']['state'] == 'succeeded'
+    deep = job['authority']['deep']
+    assert (deep['hours'], deep['parallel'], deep['rounds']) == (48, 2, 2)
+    assert [t['tool_id'] for t in deep['tools']] == ['numbers']
+    rows = job['steps_status']
+    assert all(r['state'] == 'succeeded' for r in rows)
+    assert [r['output']['decision']['decision'] for r in rows if r['input']['definition']['action']=='assess'] == ['revise','complete']
+    assert [r['input']['definition']['round'] for r in rows if r['input']['definition']['action']=='parallel'] == [1,1,2,2]
+    assert js("document.querySelector('.deep-progress').textContent.includes('自審通過') && !!document.querySelector('.deep-replan')")
+    assert js("document.querySelector('.agent-result-text').textContent") == job['task']['result']['report']
+    assert not js("!!document.querySelector('#agent-schedule')") and not session.store.schedules()
+    screenshot('result', '.deep-progress')
+    report['checks'].append('one_confirmed_task_two_parallel_lanes_revision_complete_no_schedule')
+
+    click('#agent-back')
+    wait("!document.querySelector('#dialogue-page').classList.contains('agent-mode')")
+    assert js("document.querySelector('#dialogue-input').value") == goal
+    click('#navigation [data-page=work]')
+    wait("!!document.querySelector('.work-order')")
+    screenshot('jobs')
+    click('.work-order button')
+    wait("!!document.querySelector('.deep-replan') && !document.querySelector('#dialogue-page').hidden")
+    click('#agent-brief-open')
+    wait("!!document.querySelector('#agent-brief')")
+    assert str(len(rows))+' 個動作' in js("document.querySelector('#agent-brief').textContent")
+    click('#modal-close')
+    click('#navigation [data-page=work]')
+    window.resize(1000,700)
+    time.sleep(.3)
+    click('#deepFromJobs')
+    wait("!!document.querySelector('#deepTool') && !document.querySelector('#dialogue-page').hidden")
+    assert js("!document.querySelector('#agent-goal').value && !document.querySelector('#deepTool').value && !document.querySelector('#agent-search').checked")
+    screenshot('small', '.deep-settings')
+    assert len(session.store.tasks()) == len(session.agents.list()) == 1
+    report['checks'].append('original_draft_preserved_reopen_history_and_new_blank_job_without_tool_or_search')
+
+
 def main():
     destination=Path(__file__).resolve().parents[1]/'artifacts'/'web-smoke'
     destination.mkdir(parents=True,exist_ok=True)
@@ -662,15 +877,36 @@ def main():
     agent_only='--agent-only' in sys.argv
     agent_followup_only='--agent-followup-only' in sys.argv
     autonomy_only='--autonomy-only' in sys.argv
-    workspace_only='--workspace-only' in sys.argv
+    demo_only='--agent-demo' in sys.argv
+    workspace_only='--workspace-only' in sys.argv or demo_only
+    deep_only='--deep-only' in sys.argv
+    office_only='--office-only' in sys.argv
+    prefix=f'office-{time.time_ns()}-' if office_only else f'deep-{time.time_ns()}-' if deep_only else ''
     report={'status':'failed','scope':'workspace' if workspace_only else 'autonomy' if autonomy_only else 'agent-followup' if agent_followup_only else 'agent' if agent_only else 'v1' if v1_only else 'skills' if skills_only else 'full','checks':[]}
     with tempfile.TemporaryDirectory() as tmp:
         from desktop_app import about
         publisher_root=about.ROOT;about.ROOT=Path(tmp)
         (Path(tmp)/'publisher.json').write_text(json.dumps({'author':{'name':'合成作者','employee_id':'SYNTHETIC-001','phone':'SYNTHETIC-EXT'}}),encoding='utf-8')
-        session=WebSession(directory=tmp)
+        if office_only:
+            from desktop_app.config import DEFAULT
+            session=WebSession(directory=tmp,config=DEFAULT,start_scheduler=False)
+            report.update(scope='office',capture_prefix=prefix)
+        elif deep_only:
+            session=WebSession(directory=tmp)
+            report.update(scope='deep',capture_prefix=prefix)
+        elif demo_only:
+            from desktop_app.agent_demo import enable
+            from desktop_app.demo_login import DemoLoginSession
+            from desktop_app.config import DEFAULT
+            directory=Path(tmp)/'exercise'
+            directory.mkdir()
+            session=WebSession(directory=directory,config=DEFAULT,demo_session=DemoLoginSession(directory))
+            enable(session)
+            report['scope']='agent-demo'
+        else:
+            session=WebSession(directory=tmp)
         api=WebBridge(session)
-        window=webview.create_window('QA agent · 合成介面驗證',html=application_html(),js_api=api,width=1280,height=860,text_select=True)
+        window=webview.create_window('QA agent · 合成介面驗證',html=application_html(agent_demo=demo_only and not deep_only),js_api=api,width=1280,height=860,text_select=True)
         api._window=window
         def inspect():
             try:
@@ -685,26 +921,29 @@ def main():
                 # Fresh ordinary workspaces offer optional setup; this offline
                 # journey explicitly defers it, then tests setup below with fixtures.
                 time.sleep(.4)
-                window.evaluate_js("(() => {const m=document.getElementById('modal');if(m.open&&m.textContent.includes('三個欄位開始')){const b=Array.from(document.querySelectorAll('#modal-actions button')).find(e=>e.textContent==='稍後設定');if(b)b.click();}})()")
+                window.evaluate_js("(() => {const m=document.getElementById('modal');if(m.open&&m.querySelector('#activation-endpoint')){const b=Array.from(document.querySelectorAll('#modal-actions button')).find(e=>e.textContent==='返回工作區');if(b)b.click();}})()")
                 from System import Action
                 from System.IO import FileStream, FileMode
                 from Microsoft.Web.WebView2.Core import CoreWebView2CapturePreviewImageFormat
                 def capture(name):
-                    stream=FileStream(str(destination/name),FileMode.Create)
+                    stream=FileStream(str(destination/(prefix+name)),FileMode.Create)
                     pending=[]
                     try:
                         def start():pending.append(window.native.webview.CoreWebView2.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png,stream))
                         window.native.Invoke(Action(start))
                         if not pending[0].Wait(10000):raise AssertionError('capture_timeout')
                     finally:stream.Dispose()
-                if workspace_only:
-                    from workspace_smoke import journey
+                if workspace_only or deep_only or office_only:
+                    if office_only:
+                        from office_smoke import office_journey
+                    elif not deep_only:
+                        from workspace_smoke import journey, exercise
                     def wait_workspace(script):
                         for _ in range(220):
                             if window.evaluate_js(script):return
                             time.sleep(.1)
                         raise AssertionError('workspace_wait_timeout: '+script)
-                    journey(session,api,window,capture,wait_workspace,report)
+                    (office_journey if office_only else deep_journey if deep_only else exercise if demo_only else journey)(session,api,window,capture,wait_workspace,report)
                     report['status']='passed'
                     return
                 if agent_only or agent_followup_only or autonomy_only:
@@ -1386,6 +1625,9 @@ def main():
                 report['error_type']=type(e).__name__
                 # This runner contains synthetic data only; keep the assertion location.
                 import traceback
+                if office_only:
+                    report['office_lines']=[frame.lineno for frame in traceback.extract_tb(e.__traceback__)
+                                            if Path(frame.filename).name=='office_smoke.py']
                 report['error_line']=traceback.extract_tb(e.__traceback__)[-1].lineno
                 report['runner_line']=[frame.lineno for frame in traceback.extract_tb(e.__traceback__)
                                        if Path(frame.filename).resolve()==Path(__file__).resolve()][-1]
@@ -1394,7 +1636,17 @@ def main():
                 try:capture('failure.png')
                 except Exception:pass
             finally:
-                (destination/('result-workspace.json' if workspace_only else 'result-autonomy.json' if autonomy_only else 'result-agent-followup.json' if agent_followup_only else 'result-agent.json' if agent_only else 'result-v1.json' if v1_only else 'result-skills.json' if skills_only else 'result.json')).write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding='utf-8')
+                # Use the host's shutdown fence before destroying the synthetic
+                # window. A timer-driven state read may still be returning to JS.
+                if report['status']=='passed':
+                    try:
+                        window.evaluate_js("window.qaSetClosing(true)")
+                        with api._lock:
+                            api._closing=True
+                        window.evaluate_js("void 0")
+                    except Exception as exc:
+                        report.update(status='failed',error_type=type(exc).__name__,phase='closing')
+                (destination/(prefix+'result.json' if deep_only or office_only else 'result-agent-demo.json' if demo_only else 'result-workspace.json' if workspace_only else 'result-autonomy.json' if autonomy_only else 'result-agent-followup.json' if agent_followup_only else 'result-agent.json' if agent_only else 'result-v1.json' if v1_only else 'result-skills.json' if skills_only else 'result.json')).write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding='utf-8')
                 window.destroy()
         try:webview.start(inspect,gui='edgechromium',debug=False,private_mode=True)
         finally:

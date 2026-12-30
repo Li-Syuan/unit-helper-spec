@@ -7,7 +7,6 @@ class WorkspaceTurns:
     def __init__(self,session):
         self.s=session
         session.dialogue.routing_allowed=self.allowed
-        session.dialogue.workspace_pending=set()
 
     def allowed(self,assistant_id):
         binding=self.s.dialogue.validate_assistant(assistant_id)
@@ -19,23 +18,68 @@ class WorkspaceTurns:
     def catalog(self):
         from .dialogue_contracts import ASSISTANTS
         rows=getattr(self.s.dialogue.provider,'catalog',lambda:ASSISTANTS)()
-        return [dict(row,automatic=self.allowed(row['id'])) for row in rows]
+        # The routing contract alone is enough to read an existing auto
+        # conversation. New conversations should offer work only when this
+        # exact assistant revision can also plan and execute it.
+        ready=set()
+        if any(row['id'].startswith('company:') for row in rows):
+            for p in self.s.activation.status()['chat_profiles']:
+                if (p['chat_status']==p['routing_status']=='passed' and
+                        {'planner','compose','assess','autonomous'}.issubset(p['skill_roles'])):
+                    ready.add(p['assistant_id'])
+        return [dict(row,automatic=row['id'] in ready if row['id'].startswith('company:')
+                     else self.allowed(row['id'])) for row in rows]
+
+    def default_mode(self,assistant_id):
+        return 'auto' if any(r['id']==assistant_id and r['automatic'] for r in self.catalog()) else 'chat'
 
     def jobs(self):
         self.s.assert_identity()
+        # One consistent read, including the latest scheduled occurrence. Avoid
+        # fetching reports, step contents, prompts and memories for list cards.
         with self.s.store.connection() as db:
-            rows=db.execute("SELECT o.id,o.data,w.goal,w.state,w.task_id,w.updated_at FROM work_orders o JOIN workflows w ON w.id=json_extract(o.data,'$.workflow_id') WHERE json_extract(o.data,'$.kind')='agent-v1' ORDER BY w.updated_at DESC").fetchall()
-        result=[]
+            rows=db.execute('''
+                WITH latest AS (
+                    SELECT json_extract(payload,'$.workflow.id') AS wid, MAX(rowid) AS rid
+                    FROM tasks WHERE kind='workflow' GROUP BY wid
+                )
+                SELECT o.id,w.id AS workflow_id,w.goal,COALESCE(t.state,w.state) AS state,
+                    COALESCE(t.id,w.task_id) AS task_id,json_extract(o.data,'$.source_thread') AS source_thread,
+                    COALESCE(t.finished_at,t.created_at,w.updated_at) AS updated_at,
+                    json_extract(t.payload,'$.workflow.agent.version') AS version,
+                    json_array_length(t.payload,'$.workflow.agent.composition_stages') AS stages_count,
+                    json_extract(t.payload,'$.workflow.agent.limits') AS limits_json,
+                    json_extract(t.payload,'$.agent_budget') AS budget_json,
+                    s.step_id,s.state AS step_state,json_extract(s.input,'$.definition.role') AS role
+                FROM work_orders o JOIN workflows w ON w.id=json_extract(o.data,'$.workflow_id')
+                LEFT JOIN latest l ON l.wid=w.id
+                LEFT JOIN tasks t ON t.id=COALESCE((SELECT id FROM tasks WHERE rowid=l.rid),w.task_id)
+                LEFT JOIN workflow_steps s ON s.task_id=t.id
+                WHERE json_extract(o.data,'$.kind')='agent-v1' AND (t.state IS NULL OR t.state!='deleted')
+                ORDER BY w.updated_at DESC,o.rowid DESC,s.position''').fetchall()
+        jobs={}
         for row in rows:
-            data=json.loads(row['data']);task=None
-            if row['task_id']:
-                try:task=self.s.store.task(row['task_id'])
-                except ValueError:pass
-            if task and task['state']=='deleted':continue
-            result.append({'id':row['id'],'workflow_id':data['workflow_id'],'goal':row['goal'],
-                'state':task['state'] if task else row['state'],'task_id':row['task_id'],
-                'source_thread':data.get('source_thread'),'updated_at':row['updated_at']})
-        return result
+            if row['id'] not in jobs:
+                job={k:row[k] for k in ('id','workflow_id','goal','state','task_id','source_thread','updated_at')}
+                job['progress']=None
+                jobs[row['id']]=job
+                if row['version'] in (2,3):
+                    budget=json.loads(row['budget_json'] or '{}')
+                    limits=json.loads(row['limits_json'])
+                    mode=self.s.agents.next_action(row['task_id']) if row['state'] in ('failed','paused') else None
+                    job['progress']={'completed':0,'last_role':None,'running_role':None,'next':mode,
+                        'remaining_actions':max(0,limits['max_actions']-len(budget.get('actions',[]))),
+                        'remaining_requests':max(0,limits['max_requests']-len(budget.get('requests',[]))),
+                        'deadline':budget.get('deadline')}
+                    if row['stages_count']:
+                        job['progress']['stages_count']=row['stages_count']
+            progress=jobs[row['id']]['progress']
+            if progress and row['step_state']=='succeeded' and (row['version']==3 or row['step_id'].startswith('qa_action_')):
+                progress['completed']+=1
+                progress['last_role']=row['role']
+            if progress and row['state']=='running' and row['step_state']=='running':
+                progress['running_role']=row['role']
+        return list(jobs.values())
 
     def _target(self,state):
         if not state.get('active_job'):return None
@@ -97,7 +141,7 @@ class WorkspaceTurns:
         s=self.s
         with s.engine._lock,s.dialogue.lock:
             s.engine._ensure_open();state=s.dialogue.state(tid)
-            if state['busy'] or tid in s.dialogue.workspace_pending:raise ValueError('請等待目前請求結束。')
+            if state['busy'] or s.dialogue.planning_pending(tid):raise ValueError('請等待目前請求結束。')
             with s.dialogue.store.connect() as db:
                 row=db.execute('SELECT r.*,q.text,q.status,q.revision FROM dialogue_routes r JOIN requests q USING(request_id) WHERE r.request_id=? AND r.thread_id=?',(request_id,tid)).fetchone()
             if not row or row['status']!='completed' or not row['proposal']:raise ValueError('沒有已完成的工作建議。')
@@ -108,29 +152,36 @@ class WorkspaceTurns:
             binding=s.dialogue.validate_assistant(state['assistant_id'])
             pid=binding['profile_id'] if isinstance(binding,dict) else 'demo'
             if row['job_id']:return self.state(tid)
-            # Only this conversation's explicit request becomes a planning goal.
-            goal=proposal['goal'] if proposal['kind']=='work' else row['text']
-            job=s.agents.create(pid,goal,source_thread=tid,search=proposal['search'],source_request_id=request_id,**selection)
-            self._watch(tid,s.workflows.planning.get(job['workflow_id']))
+            # Keep the original numbers, exceptions and output format even when
+            # the router compresses a long request to a one-line suggestion.
+            goal=row['text'].strip()
+            hint=proposal['goal'].strip() if proposal['kind']=='work' else ''
+            job=s.agents.create(pid,goal,source_thread=tid,search=proposal['search'],source_request_id=request_id,
+                                routing_hint=hint if hint!=goal else '',**selection)
             with s.dialogue.store.connect() as db:
                 db.execute('UPDATE dialogue_routes SET job_id=?,decision=\'work\' WHERE request_id=?',(job['id'],request_id))
                 db.execute('INSERT OR IGNORE INTO workspace_views(thread_id) VALUES(?)',(tid,))
                 db.execute('UPDATE workspace_views SET active_job=? WHERE thread_id=?',(job['id'],tid))
         return self.state(tid)
 
-    def _watch(self,tid,future):
-        if future and not future.done():
-            self.s.dialogue.workspace_pending.add(tid)
-            def done(_):
-                with self.s.dialogue.lock:self.s.dialogue.workspace_pending.discard(tid)
-            future.add_done_callback(done)
+    def restart(self,tid,job_id,prior_task_id,profile_id,goal,**options):
+        """An explicit new plan targets the same conversation, never the old run."""
+        with self.s.engine._lock,self.s.dialogue.lock:
+            self.s.engine._ensure_open()
+            state=self.state(tid)
+            work=state['work']
+            if (not work or work['id']!=job_id or not work.get('task')
+                    or work['task']['id']!=prior_task_id or state['busy']
+                    or self.s.dialogue.planning_pending(tid)):
+                raise ValueError('原工作已變更或仍在處理，請重新開啟再交辦。')
+            return self.s.agents.create(profile_id,goal,source_thread=tid,prior_task_id=prior_task_id,
+                                        select_source=True,**options)
 
     def reply(self,tid,job_id,revision,text,answers=None):
         with self.s.engine._lock,self.s.dialogue.lock:
             state=self.state(tid)
             if state['active_job']!=job_id or not state['composing_work']:raise ValueError('目前沒有可補充的計畫。')
-            job=self.s.agents.reply(job_id,revision,text,answers or {})
-            self._watch(tid,self.s.workflows.planning.get(job['workflow_id']))
+            self.s.agents.reply(job_id,revision,text,answers or {})
             with self.s.dialogue.store.connect() as db:
                 db.execute("UPDATE thread_views SET draft=CASE WHEN draft=? THEN '' ELSE draft END,revision=revision+1 WHERE thread_id=?",(text,tid))
         return self.state(tid)

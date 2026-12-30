@@ -1,4 +1,4 @@
-"""Readable semantic colors in both Tk palettes; not a human visual acceptance."""
+"""Readable semantic colors in the shared palettes; not a human visual acceptance."""
 import unittest
 
 from desktop_app.theme import palette

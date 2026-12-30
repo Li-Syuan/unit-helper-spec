@@ -1,14 +1,102 @@
 """Deployment defaults and explicit two-turn activation. No metadata prerequisite."""
 import json
+import ipaddress
 import os
+import re
 import ssl
 import uuid
 import threading
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 from .assistant_errors import AssistantFailure
 from .dialogue_service import stamp
 from .connection_diagnostics import measured, diagnostic_respond, failure_details
+
+DAVINCI_PATH='/api/assts/v1'
+
+
+def davinci_endpoint(value):
+    """Expand a deployment origin only when the user selects the platform shortcut."""
+    if not isinstance(value,str) or len(value)>4096-len(DAVINCI_PATH):
+        raise ValueError('請填達哥的 HTTPS 主機網址。')
+    origin=_https_url(value.strip())
+    _check_service(origin)
+    if origin.path.rstrip('/') not in ('',DAVINCI_PATH):
+        raise ValueError('已有自訂路徑，請保留公司提供的完整 Assistants 端點。')
+    return origin._replace(path=DAVINCI_PATH).geturl()
+
+
+def _check_service(url):
+    if url.hostname.lower().rstrip('.').endswith('.atlassian.net'):
+        raise ValueError('這是文件網站。請改填公司達哥的 HTTPS Assistants API 端點。')
+    path=url.path.rstrip('/').lower()
+    if (path.endswith(('/chat/completions','/responses','/pluginapi','/login','/api/dispatch-available-models'))
+            or DAVINCI_PATH+'/' in path):
+        raise ValueError('請填 Assistants API 根網址，例如公司主機加 /api/assts/v1。請勿填登入、模型或工具路徑。')
+
+
+def _https_url(value):
+    """Validate locally before showing a destination or changing any credential."""
+    try:
+        if (not isinstance(value,str) or not value.isprintable() or
+                any(c.isspace() or c in '\\?#' for c in value)):
+            raise ValueError()
+        url=urlsplit(value)
+        # The SDK appends operations to the original raw path. Decode only for
+        # validation, including each segment separately so escaped '/' is invalid.
+        for part in url.path.split('/'):
+            if part in ('.', '..'):
+                raise ValueError()
+            if '%' in part:
+                name=unquote(part,errors='strict')
+                if (not re.fullmatch(r'[\w.~ -]+',name) or name!=name.strip()
+                        or not name.strip('. ')):
+                    raise ValueError()
+        if url.netloc.startswith('['):
+            ipaddress.IPv6Address(url.hostname)
+        else:
+            # A single trailing root dot is valid. Empty internal labels are not.
+            host=(url.hostname or '').removesuffix('.')
+            if len(host)>253 or any(not 1<=len(label)<=63 for label in host.split('.')):
+                raise ValueError()
+        if (url.scheme!='https' or not url.hostname or url.port==0 or
+                not re.fullmatch(r'(?:[a-zA-Z0-9_.-]+|\[[0-9a-fA-F:.]+\])(?::[0-9]+)?',url.netloc) or
+                url.hostname.rstrip('.') in ('','openai.com','api.openai.com') or
+                '//' in url.path):
+            raise ValueError()
+        return url
+    except ValueError:
+        raise ValueError('請填組織 HTTPS 網址，不可含帳密、查詢參數或片段。') from None
+
+
+def resolve_destination(assistant_id,endpoint=None,*,current='',wire_mode='unconfigured'):
+    """Resolve a bare ID or a full Assistants resource URL, without any I/O."""
+    if not isinstance(assistant_id,str) or not assistant_id.isprintable() or len(assistant_id)>4400:
+        raise ValueError('請填有效 Assistant ID 或完整助理網址。')
+    if endpoint is not None and (not isinstance(endpoint,str) or not endpoint.isprintable()):
+        raise ValueError('請填有效 HTTPS endpoint。')
+    aid=assistant_id.strip()
+    target=current if endpoint is None else endpoint.strip()
+    resource=None
+    if '/' in aid:
+        resource=_https_url(aid)
+        path,marker,aid=resource.path.removesuffix('/').rpartition('/assistants/')
+        if not marker or '/' in aid:
+            raise ValueError('請貼上以 /assistants/<ID> 結尾的完整 HTTPS 助理網址。')
+        if not target:
+            target=current or resource._replace(path=path).geturl()
+    if not re.fullmatch(r'[\w.~:-]{1,256}',aid) or aid in ('.','..'):
+        raise ValueError('請填有效 Assistant ID 或完整助理網址。')
+    if not target:
+        raise ValueError('尚未設定端點。請貼上完整 HTTPS 助理網址，或填入 Endpoint。')
+    if len(target)>4096:
+        raise ValueError('請填有效 HTTPS endpoint。')
+    base=_https_url(target)
+    _check_service(base)
+    if resource and (base.hostname,base.port or 443,base.path.rstrip('/'))!=(resource.hostname,resource.port or 443,path):
+        raise ValueError('助理網址與端點不符。請核對網址，若要更換端點請填入新端點並確認。')
+    changed=bool(current and current!=target) or wire_mode not in ('unconfigured','assistants')
+    return {'assistant_id':aid,'endpoint':target,'changed':changed}
 
 
 def deployment(path=None):
@@ -18,8 +106,7 @@ def deployment(path=None):
         if path.stat().st_size>16384:raise ValueError()
         data=json.loads(path.read_text('utf-8-sig'))
         if set(data)!={'version','protocol','endpoint','ca_bundle'} or data['version']!=1 or data['protocol']!='assistants':raise ValueError()
-        u=urlsplit(data['endpoint'])
-        if u.scheme!='https' or not u.hostname or u.username or u.password or u.query or u.fragment:raise ValueError()
+        _https_url(data['endpoint'])
         if data['ca_bundle'] is not None:
             if not isinstance(data['ca_bundle'],str) or not data['ca_bundle']:raise ValueError()
             ca=Path(data['ca_bundle']);ca=ca if ca.is_absolute() else path.parent/ca
@@ -64,25 +151,31 @@ class Activation:
                 'skill_roles':proof['roles'] if proof else [],'search_approved':bool(row.get('search_policy',{}).get('tools'))})
         return {'available':available,'configured':configured,'needed':available and not rows,'chat_profiles':rows,
             'endpoint':d.get('endpoint',''),'wire_mode':d.get('wire_mode','unconfigured'),
-            'message':self.error or ('填入 endpoint、Assistant ID 與 API key 即可測試；預設使用系統信任憑證。' if available else '此隔離示範／試用入口不設定真實助理；請用一般桌面入口。')}
+            'message':self.error or ('填入 Endpoint、Assistant ID 和 API key。保存後可另行測試。' if available else '此隔離示範／試用入口不設定真實助理；請用一般桌面入口。')}
+
+    def resolve(self,assistant_id,endpoint=None):
+        self.s.assert_identity()
+        if self.error or not self.s.activation_enabled or self.s.trial or self.s.demo_session:
+            raise ValueError(self.status()['message'])
+        with self.s.profiles.lock:
+            data=self.s.profiles.data
+            return resolve_destination(assistant_id,endpoint,current=data['endpoint'],wire_mode=data['wire_mode'])
 
     def save(self,assistant_id,api_key,endpoint=None,confirm_endpoint_change=False):
-        if not isinstance(assistant_id,str) or not 1<=len(assistant_id.strip())<=256 or any(ord(c)<32 for c in assistant_id):raise ValueError('請填有效 Assistant ID。')
         if not isinstance(api_key,str) or not api_key.strip() or len(api_key)>8192:raise ValueError('請填 API key。')
+        api_key=re.sub(r'(?i)^Bearer[ ]+','',api_key.strip(),count=1)
+        if not re.fullmatch(r'[!-~]+',api_key) or api_key.lower()=='bearer':
+            raise ValueError('請只貼一個 API key，不要包含標頭、換行或空白。')
         s=self.s
         with s.engine._lock,s.dialogue.lock,s.company_probe.condition,s.profiles.lock:
             s.engine._ensure_open()
-            if not self.status()['available']:raise ValueError(self.status()['message'])
+            resolved=self.resolve(assistant_id,endpoint)
             if s.engine.has_inflight() or s.dialogue.has_inflight() or s.company_probe.has_inflight():raise ValueError('請等待背景請求結束，再保存連線。')
-            current=s.profiles.data['endpoint']
-            endpoint=current if endpoint is None else endpoint
-            if not isinstance(endpoint,str) or not endpoint.strip() or len(endpoint)>4096 or any(ord(c)<32 for c in endpoint):raise ValueError('請填有效 HTTPS endpoint。')
-            endpoint=endpoint.strip()
-            changed=bool(current and current!=endpoint) or s.profiles.data['wire_mode'] not in ('unconfigured','assistants')
-            if changed and confirm_endpoint_change is not True:raise ValueError('變更端點或協定會撤銷舊憑證與能力，舊對話保留唯讀；請明確確認。')
-            s.profiles.set_endpoint(endpoint)
+            if resolved['changed'] and confirm_endpoint_change is not True:raise ValueError('變更端點或協定會撤銷舊憑證與能力，舊對話保留唯讀；請明確確認。')
+            assistant_id=resolved['assistant_id']
+            s.profiles.set_endpoint(resolved['endpoint'])
             if s.profiles.data['wire_mode']!='assistants':s.profiles.set_wire_mode('assistants')
-            existing=next((p for p in s.profiles.items() if p.get('assistant_id')==assistant_id.strip()),None)
+            existing=next((p for p in s.profiles.items() if p.get('assistant_id')==assistant_id),None)
             pid=s.profiles.save(existing['name'] if existing else '我的助理',assistant_id,existing.get('notes','') if existing else '',profile_id=existing['id'] if existing else None)
             s.profiles.save_profile_key(pid,api_key);s.profiles.set_default(pid)
             b=s.profiles.snapshot(pid)
@@ -147,16 +240,22 @@ class Activation:
             if r:r['cancel'].set()
         return self.progress(pid)
 
-    def run(self,pid,consent):
+    def run(self,pid,consent,*,expected_revision=None):
         if consent is not True:raise ValueError('請明確同意最多八次合成請求。')
         binding=self.s.profiles.snapshot(pid)
+        revision=binding['revision']
+        if expected_revision is not None and (type(expected_revision) is not int or expected_revision!=revision):
+            raise ValueError('助理設定已變更，請重新開啟設定並確認檢查對象。')
         with self._lock:
             if any(r['running'] for r in self._runs.values()):raise ValueError('啟用檢查仍在進行。')
             record={'running':True,'stages':[],'cancel':threading.Event()};self._runs[pid]=record
         try:
-            for name,operation in [('chat',lambda:self.test(pid,True,routing=True,cancelled=record['cancel'].is_set)),
-                    ('work',lambda:self.s.agents.probe(pid,True,cancelled=record['cancel'].is_set)),
-                    ('autonomous',lambda:self.s.agents.autonomy_probe(pid,True,cancelled=record['cancel'].is_set))]:
+            # Carry the original revision through the measured entry points.
+            # A save can race the gap between validate() and a probe's reservation.
+            options={'cancelled':record['cancel'].is_set,'expected_revision':revision}
+            for name,operation in [('chat',lambda:self.test(pid,True,routing=True,**options)),
+                    ('work',lambda:self.s.agents.probe(pid,True,**options)),
+                    ('autonomous',lambda:self.s.agents.autonomy_probe(pid,True,**options))]:
                 self.s.engine._ensure_open();self.s.profiles.validate(binding)
                 if record['cancel'].is_set():break
                 result=operation()

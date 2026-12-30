@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'nonce-__NONCE__'; script-src 'nonce-__NONCE__' 'unsafe-eval'; base-uri 'none'; form-action 'none'">
+<style nonce="__NONCE__">
+* { box-sizing:border-box }
+body { margin:0; color:#edf2fa; background:#141b27; font:15px/1.5 "Microsoft JhengHei UI",sans-serif }
+main { max-width:490px; margin:auto; padding:34px }
+strong { color:#53c8e8; font-size:20px }
+h1 { font-size:24px; margin:14px 0 18px }
+label { display:block; margin-top:14px }
+input:not([type=checkbox]), button { width:100%; border-radius:8px; padding:11px; margin-top:6px; font:inherit; border:1px solid #405475; background:#1b2534; color:inherit }
+button { cursor:pointer; font-weight:bold }
+#submit { background:#53c8e8; color:#092632; border-color:transparent }
+:disabled { opacity:.65; cursor:default }
+footer, p { color:#b0bfd1; font-size:14px; overflow-wrap:anywhere }
+footer { border-top:1px solid #384961; margin-top:20px; padding-top:14px }
+</style></head>
+<body><main><strong>QA agent</strong><h1>登入工作區</h1>
+<label>__ACCOUNT__<input id="employee" autocomplete="off" maxlength="40" __DISABLED__></label>
+<label>密碼<input type="password" id="password" autocomplete="off" maxlength="1024" __DISABLED__></label>
+<label><input id="show" type="checkbox"> 顯示密碼</label>
+<p id="status" role="status">__STATUS__</p>
+<button id="submit" __DISABLED__>登入工作區</button>
+<button id="cancel">關閉</button>
+<footer>__CONTACT__</footer>
+</main>
+<script nonce="__NONCE__">
+window.addEventListener('pywebviewready',()=>{
+ const $=id=>document.getElementById(id);
+ const submit=$('submit'),emp=$('employee'),pwd=$('password'),status=$('status');
+ $('show').onchange=()=>{pwd.type=$('show').checked?'text':'password';};
+ $('cancel').onclick=()=>window.pywebview.api.dismiss();
+ document.onkeydown=event=>{
+  if(event.key==='Escape')$('cancel').click();
+  if(event.key==='Enter'&&!event.isComposing&&[emp,pwd].includes(event.target))submit.click();
+ };
+ submit.onclick=async()=>{
+  const secret=pwd.value;
+  pwd.value='';submit.disabled=emp.disabled=pwd.disabled=true;
+  status.textContent='正在驗證身分與使用資格…';
+  try{
+   const error=await window.pywebview.api.submit(emp.value,secret);
+   if(!error){await window.pywebview.api.dismiss();return;}
+   status.textContent=error;
+  }catch{status.textContent='登入未完成，請聯絡維護者。';}
+  submit.disabled=emp.disabled=pwd.disabled=false;pwd.focus();
+ };
+ emp.focus();
+});
+</script></body></html>

@@ -1,4 +1,4 @@
-"""Local-only persistence and bounded workflows; no Tk or provider dependencies.
+"""Local persistence and bounded workflows independent of the UI and providers.
 
 One Engine owns a data directory. Each transaction uses a separate connection.
 Cancellation fences result writes; it cannot interrupt a remote provider call.
@@ -607,7 +607,7 @@ class Engine:
     def cancel_task(self, task_id):
         with self._lock, self.store.connection() as db:
             db.execute("BEGIN IMMEDIATE")
-            db.execute("UPDATE tasks SET state='cancelled',finished_at=? WHERE id=? AND state IN ('queued','running')", (stamp(), task_id))
+            db.execute("UPDATE tasks SET state='cancelled',finished_at=? WHERE id=? AND state IN ('queued','running','paused')", (stamp(), task_id))
             db.execute("UPDATE plans SET state='cancelled' WHERE task_id=? AND state='executing'", (task_id,))
             db.execute("UPDATE occurrences SET state='cancelled' WHERE task_id=? AND state IN ('queued','running')", (task_id,))
             if hasattr(self,'_workflows'):self._workflows.cancel_task_tx(db,task_id)

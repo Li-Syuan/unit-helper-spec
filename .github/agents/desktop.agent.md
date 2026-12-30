@@ -1,6 +1,6 @@
 ---
 name: UnitHelper-Desktop
-description: 維護 WebView 日常工作區與 Tk 備用入口，依既有服務呈現真實狀態。
+description: 維護 WebView2 工作區與登入介面，依既有服務呈現真實狀態。
 tools: ['read', 'search', 'edit', 'execute']
 user-invocable: false
 disable-model-invocation: false

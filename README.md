@@ -1,5 +1,29 @@
 # QA agent｜把一句工作需求變成可追蹤的任務
 
+**[下載 Windows x64 公司包（WebView2，約 31 MB）](https://github.com/Li-Syuan/unit-helper-spec/releases/download/v1.0.0-rc.5/QA-agent-WebView2.zip)**　[版本說明](https://github.com/Li-Syuan/unit-helper-spec/releases/tag/v1.0.0-rc.5) · [SHA-256](https://github.com/Li-Syuan/unit-helper-spec/releases/download/v1.0.0-rc.5/QA-agent-WebView2.zip.sha256)
+
+1.0.0rc5 候選版內附 Python 3.10.4 與 69 個離線套件。請完整解壓到新的本機資料夾，雙擊 `START.bat`。需要 WebView2 Runtime 和 .NET Framework 4.6.2 以上。公司連線與權限須在現場驗證。
+
+**公司版**　解壓完整的 Windows x64 公司包後，雙擊 `START.bat`。在原始碼目錄則用 `company-start.bat` 搭配核准的 Python 3.10.4 x64。首次填公司 Assistants API 的 **Endpoint、Assistant ID、API key**，按「保存並同意基本檢查」，聊天通過後按「開始使用」。基本檢查最多 8 次模型請求，搜尋須另外核准。只保存不測試可全程離線。 聊天通過就能先用一般對話。自動交辦需同版助理通過聊天、需求辨識、工作格式及自主決策，再開新對話。
+
+**先試一份週報**　在「我的工作 → 辦公流程」點「試做範例」。試產報表從 1,105 件變為 1,042 件，點「達門檻或待確認」就能定位兩筆主要變動。會議紀錄可按負責人整理催辦稿，規格比對可找出數字與期限變動。可匯出 Excel、Word 或 Markdown 新檔。選「保存本期」後，下次按「開始下期」就能沿用欄位與門檻。[查看範例與檔案限制](docs/USER-GUIDE.md#辦公流程)
+
+**讓它定時找出異常**　保存後按「設定例行核對」，選台北時間與一個固定的本機檔案。核對試讀內容並同意後，將新一期資料存到同一路徑即可。「今天要處理」會列出需核對的報告、未更新或讀取失敗的提醒。程式要保持開啟且登入有效，可縮到系統匣。核對在本機完成，不需要公司 API，也不會自動寄信。[設定和暫停例行核對](docs/USER-GUIDE.md#自動核對固定檔案)
+
+**讓週報自己備妥**　在「我的工作 → 辦公流程 → 工作彙整 → 定時備稿」選 1 至 8 項例行核對。例如週五 16:00 核對產量表、會議和規格，16:30 備稿。試排並確認後，資料齊全才會出稿，缺件會列出原因，當天到齊再備妥。程式需保持開啟及登入有效，稿件只存本機，請核對後自行分享。[設定定時備稿](docs/USER-GUIDE.md#定時備稿)
+
+**交週報前**　在「我的工作 → 辦公流程 → 工作彙整」看本週報告、已完成項目和逾期待辦。可用專案名稱篩選，排除不想分享的項目，修改主管稿並匯出含明細的 Word 或 Excel。手動保存後，下週按「沿用到本週」可重新套用類別與關鍵字，逐筆勾選需再確認。[彙整週報與保存版本](docs/USER-GUIDE.md#從三種來源彙整工作週報)
+
+**直接開始深度工作**　在「對話」輸入框寫好需求後按「深度工作」，或從「我的工作」按「新增深度工作」。同一個 Assistant ID 可平行開 2～4 個對話核對，依驗收結果最多執行 2～5 輪。可選 6、24、48 小時上限。按「本批後暫停」，等狀態成為「已暫停」再退出，原期限照常計時。[核對兩欄數字並接續原工作](docs/USER-GUIDE.md#深度工作)
+
+**看長任務示範**　環境就緒後雙擊 `start-agent-demo.bat`。使用預填的虛構參數，確認計畫，等待示範中斷，再檢查並接續原工作。隔離資料關閉即清除。正式工作可在「我的工作」查最近動作和剩餘額度，篩選「待核對或補充」。一般自主工作的執行上限為 6 動作、12 次模型請求、600 秒。已知工作可核對後接續，未知送出不會重送。
+
+**只有一個助理也能分段工作。** 新對話點「試產週報」會填入可編輯的測試資料。送出後先核對計畫，按「確認執行」再開始。「我的工作」可按標題或狀態篩選，點進去能逐段查看成果。發生中斷時可先檢查原請求，逾時後只取回已有結果。[試做三段試產週報](docs/USER-GUIDE.md#一位助理分段做完工作)
+
+**回來繼續工作。** 新對話上方的「查看待處理工作」列出需要核對或補充的項目。打開工作後，按「工作摘要」就能查看最近保存的成果、剩餘段落、額度與期限。查看摘要不呼叫模型。[中斷處理與重新交辦](docs/USER-GUIDE.md#重開後接回工作)
+
+**只接著做剩下的段落。** 若已完成兩段才發現缺少資料，在「以原需求重新交辦」裡按「選入已完成成果」，勾選或節錄要帶回的文字。確認送出規劃之前都在本機編輯。[操作步驟](docs/USER-GUIDE.md#只接著做剩下的段落) · [與 Codex 做同題比較的方法及限制](docs/WORK-COMPARISON.md)
+
 「每天早上八點，幫我整理財經新聞。」同事交代的是一句話，實際上卻有幾個決定要做：看哪些市場？哪些來源可以用？第一份日報值得每天看嗎？
 
 我把這些決定放進同一段對話。使用者先修改計畫，確認後讓助理試做一次；看過成果與來源，再決定要不要每天執行。
@@ -33,7 +57,7 @@
 
 ## 安裝與接手
 
-Windows x64 使用 Python 3.10.4、WebView2 與 .NET。首次安裝請解壓完整 Code ZIP，再以含 Tk 的 Python 完整版執行下列指令（將路徑換成實際位置）。已有符合鎖檔的環境可直接啟動。
+Windows x64 使用 Python 3.10.4、WebView2 與 .NET。首次安裝請解壓完整 Code ZIP，再以包含 venv 和 pip 的 Python 完整版執行下列指令（將路徑換成實際位置）。已有符合鎖檔的環境可直接啟動。
 
 ```bat
 install-offline.bat "C:\approved\Python3104\python.exe"
@@ -41,6 +65,6 @@ start-app.bat
 ```
 
 - **部署與使用**　離線來源附 69 個鎖定 wheels。正式助理使用 endpoint、Assistant ID 與 API key，在設定中保存並啟動檢查。[離線安裝](offline-app/README.md) · [使用手冊](docs/USER-GUIDE.md) · [資料使用](docs/DATA-USAGE.md)
-- **工程設計**　WebView2 主介面與 CLI 共用 Python 服務，工作流程由 LangGraph 執行，狀態存於本機 SQLite。Tkinter 提供備用入口。[架構圖](docs/ARCHITECTURE.md) · [離線互動架構圖](docs/ARCHITECTURE.html) · [工作代理](docs/AGENT-WORK.md) · [CLI](docs/WORKBENCH.md)
+- **工程設計**　WebView2 主介面與 CLI 共用 Python 服務，工作流程由 LangGraph 執行，狀態存於本機 SQLite。桌面入口統一使用 WebView2。[架構圖](docs/ARCHITECTURE.md) · [離線互動架構圖](docs/ARCHITECTURE.html) · [工作代理](docs/AGENT-WORK.md) · [CLI](docs/WORKBENCH.md)
 - **維護與接線**　[開發指南](docs/DEVELOPMENT.md) · [開發守則](AGENTS.md) · [Copilot 接手指引](TO-AGENT.md) · [現場驗收工作單](COMPANY-HANDOFF.md) · [Hermes 擴充參考](doc/hermes/README.md)
 - **對非技術同事分享**　[Agent 實用入門簡報](docs/AGENT-INTRO.html) · [簡報製作指令](docs/AGENTIC-AI-VISUAL-BRIEF.md)。HTML 下載後可用瀏覽器離線閱讀。

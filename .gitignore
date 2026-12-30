@@ -20,6 +20,7 @@ wheelhouse/
 
 # Internal integration hooks/configuration and private test evidence
 company_local/
+docs/DAVINCI-GUIDE.md
 
 # Appearance is personal local data
 ui-preferences.json

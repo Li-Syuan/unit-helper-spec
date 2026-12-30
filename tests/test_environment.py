@@ -2,6 +2,7 @@
 import importlib.util
 import json
 from pathlib import Path
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -19,6 +20,7 @@ doctor = module('environment_doctor', 'doctor.py')
 bundle = module('environment_bundle', 'offline_bundle.py')
 installer = module('environment_installer', 'install-offline.py')
 code_zip = module('environment_code_zip', 'code_zip_bundle.py')
+company = module('environment_company', 'build-company.py')
 
 
 class DiagnosticTests(unittest.TestCase):
@@ -34,7 +36,7 @@ class DiagnosticTests(unittest.TestCase):
             encoded = json.dumps(report)
             self.assertNotIn(secret, encoded)
             self.assertNotIn(str(root), encoded)
-            self.assertEqual(set(report), {'schema_version','local_environment','company_acceptance','python_version','architecture_bits','tk_patch','packages','checks'})
+            self.assertEqual(set(report), {'schema_version','local_environment','company_acceptance','python_version','architecture_bits','packages','checks'})
             states = {item['check']: item['status'] for item in report['checks']}
             self.assertEqual(states['dependencies'], 'failed')
             self.assertEqual(states['ca_bundle'], 'failed')
@@ -43,6 +45,21 @@ class DiagnosticTests(unittest.TestCase):
             self.assertEqual(states['company_chatbot'], 'not_tested')
             self.assertFalse((root / 'new-data').exists())
             self.assertTrue(all(set(item) == {'check','status','code'} for item in report['checks']))
+
+    def test_webview_runtime_required_without_tk(self):
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.dict(sys.modules, {'tkinter': None, '_tkinter': None}), \
+                patch('desktop_app.web_environment.runtime_available') as runtime:
+            root = Path(directory)
+            config = root / 'config.json'
+            config.write_text('{}',encoding='utf-8')
+            for available in (False, True):
+                runtime.return_value = available
+                report = doctor.inspect_environment(ROOT, config, root, {})
+                checks = {item['check']:item for item in report['checks']}
+                self.assertNotIn('tk', checks)
+                self.assertEqual(checks['webview2']['code'], 'ok' if available else 'webview2_or_dotnet_missing')
+                self.assertEqual(report['local_environment'], 'passed' if available else 'failed')
 
     def test_invalid_config_does_not_hide_directory_failure(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -135,6 +152,35 @@ class OfflineBundleTests(unittest.TestCase):
     def save_manifest(self):
         (self.folder / 'manifest.json').write_text(json.dumps(self.manifest), encoding='utf-8')
 
+    def test_webview_distribution_keeps_python_dependencies_without_tk(self):
+        runtime = self.root.resolve() / 'python3104'
+        keep = {'python.exe','pythonw.exe','python310.dll','python3.dll','LICENSE.txt',
+                'Lib/venv/__init__.py','Lib/ensurepip/__init__.py','DLLs/_sqlite3.pyd',
+                'Lib/ensurepip/_bundled/pip.whl','Lib/ssl.py','DLLs/_ssl.pyd','DLLs/libcrypto-1_1.dll',
+                'Lib/encodings/utf_8.py','vcruntime140.dll'}
+        omit = {'Lib/tkinter/ttk.py','Lib/idlelib/idle.py','Lib/turtledemo/demo.py','Lib/turtle.py',
+                'tcl/tk8.6/tk.tcl','tcl/tcl8.6/init.tcl','DLLs/_tkinter.pyd','DLLs/tcl86t.dll',
+                'DLLs/tk86t.dll','Tk86t.dll','Tcl86t.dll','Lib/site-packages/private.py'}
+        for name in keep | omit:
+            path = runtime / name
+            path.parent.mkdir(parents=True,exist_ok=True)
+            path.touch()
+        with patch.object(company.subprocess, 'run') as check:
+            files = dict(company.runtime_files(runtime))
+        check.assert_called_once_with([str(runtime/'python.exe'),'-I','-B',str(ROOT/'scripts/check-python.py')],check=True)
+        self.assertEqual(set(files), {'runtime/python3104/'+name for name in keep})
+
+    def test_only_retired_desktop_sources_can_be_missing(self):
+        with patch.object(company.subprocess, 'check_output') as tracked:
+            tracked.return_value = b'desktop_app/workspace.py\0desktop_app/workflow_views.py\0desktop_app/workspace_turns.py\0'
+            files = dict(company.sources())
+            self.assertNotIn('desktop_app/workspace.py', files)
+            self.assertNotIn('desktop_app/workflow_views.py', files)
+            self.assertIn('desktop_app/workspace_turns.py', files)
+            tracked.return_value += b'desktop_app/missing_views.py\0'
+            with self.assertRaisesRegex(ValueError, 'missing_views'):
+                dict(company.sources())
+
     def code_zip_fixture(self):
         import shutil
         source=self.root/'offline-app/packages'/self.wheel.name
@@ -222,6 +268,66 @@ class OfflineInstallerTests(unittest.TestCase):
     setUp = OfflineBundleTests.setUp
     save_manifest = OfflineBundleTests.save_manifest
 
+    def test_company_start_uses_offline_installer_once_then_only_app(self):
+        import os
+        import shutil
+        import subprocess
+        import sys
+        project = self.root / 'QA agent & offline!' / 'app'
+        (project / 'scripts').mkdir(parents=True)
+        (project.parent/'START.bat').write_bytes(company.START)
+        shutil.copyfile(ROOT / 'company-start.bat', project / 'company-start.bat')
+        (project / 'scripts/install-offline.py').write_text(
+            'from pathlib import Path\nimport sys\n'
+            'assert sys.argv[1:] == ["--offline-bundle", "wheelhouse"]\n'
+            'Path("install.log").write_text(sys.executable)\n'
+            'if Path("fail").exists(): sys.exit(1)\n'
+            'Path(".venv/Scripts").mkdir(parents=True)\n'
+            'Path(".venv/Scripts/python.exe").touch()\n', encoding='ascii')
+        (project / 'start-app.bat').write_text('@echo off\nif defined PYTHONHOME exit /b 3\n'
+            'if defined PYTHONPATH exit /b 4\nif "%~1"=="--check" exit /b 0\necho app>>app.log\nexit /b 0\n',
+            encoding='ascii')
+
+        def run(*args, approved=None, answer='', wrapper=False):
+            env = os.environ.copy()
+            env.update(PYTHONHOME=str(project/'unrelated-home'),PYTHONPATH=str(project/'other-project'))
+            env.pop('UNITHELPER_PYTHON_EXE', None)
+            if approved is not None:
+                env['UNITHELPER_PYTHON_EXE'] = str(approved)
+            return subprocess.run([os.environ['COMSPEC'], '/d', '/c', 'START.bat' if wrapper else 'company-start.bat', *args],
+                                  cwd=project.parent if wrapper else project, env=env, input=answer, capture_output=True,
+                                  text=True, errors='replace', timeout=30)
+
+        base = Path(sys.executable)
+        self.assertNotEqual(run().returncode, 0)
+        self.assertFalse((project / 'install.log').exists())
+        (project / 'fail').touch()
+        self.assertNotEqual(run(answer=f'"{base}"\n').returncode, 0)
+        self.assertEqual(Path((project / 'install.log').read_text()), base)
+        self.assertFalse((project / 'app.log').exists())
+        # A relocated interpreter fixture substitutes for the optional private runtime.
+        bundled = project / 'runtime/python3104/python.exe'
+        bundled.parent.mkdir(parents=True)
+        shutil.copyfile(base, bundled)
+        shutil.copyfile(base.parents[1] / 'pyvenv.cfg', bundled.parent / 'pyvenv.cfg')
+        (project / 'install.log').unlink()
+        self.assertNotEqual(run(approved=base).returncode, 0)
+        self.assertEqual(Path((project / 'install.log').read_text()), base)
+        (project / 'install.log').unlink()
+        self.assertNotEqual(run(str(base), approved=self.root / 'missing.exe').returncode, 0)
+        self.assertEqual(Path((project / 'install.log').read_text()), base)
+        (project / 'fail').unlink()
+        result = run()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(Path((project / 'install.log').read_text()), bundled)
+        self.assertEqual((project / 'app.log').read_text().splitlines(), ['app'])
+        self.assertEqual(run('--check').returncode,0)
+        self.assertEqual(run('--check',wrapper=True).returncode,0)
+        self.assertEqual((project / 'app.log').read_text().splitlines(), ['app'])
+        (project / 'scripts/install-offline.py').unlink()
+        self.assertEqual(run(approved=self.root / 'missing.exe').returncode, 0)
+        self.assertEqual((project / 'app.log').read_text().splitlines(), ['app', 'app'])
+
     def test_rejects_existing_environment_and_invalid_bundle_before_creation(self):
         existing=self.root/'.venv'; existing.mkdir()
         marker=existing/'keep.txt';marker.write_text('keep')
@@ -285,7 +391,7 @@ class OfflineInstallerTests(unittest.TestCase):
                 for command in installs:
                     for flag in ('--isolated','--no-index','--no-deps','--no-cache-dir','--only-binary=:all:'):
                         self.assertIn(flag,command)
-                    self.assertEqual(command[command.index('--find-links')+1],str(self.folder))
+                    self.assertEqual(command[command.index('--find-links')+1],str(self.folder.resolve()))
                 if case=='pip':self.assertEqual(len(commands),3)
 
 

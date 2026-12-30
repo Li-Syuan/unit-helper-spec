@@ -14,7 +14,7 @@ foreach ($Required in @($Python, $Pythonw, $Icon, $Png, $LaunchCheck)) {
     }
 }
 & $Python $LaunchCheck
-if ($LASTEXITCODE -ne 0) { throw 'Requires Windows x64 Python exactly 3.10.4 with working Tcl/Tk.' }
+if ($LASTEXITCODE -ne 0) { throw 'Requires Windows x64 Python exactly 3.10.4 and the project assets.' }
 if ([string]::IsNullOrWhiteSpace($Destination) -or -not (Test-Path -LiteralPath $Destination -PathType Container)) {
     throw 'Destination must be an existing directory. The Windows Desktop folder could not be resolved.'
 }

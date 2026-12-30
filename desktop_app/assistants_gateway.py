@@ -20,6 +20,28 @@ def _digest(value):
                                     separators=(',', ':')).encode('utf-8')).hexdigest()
 
 
+def receipt_identity(session, request):
+    """Bind a checked request to the same thread, run and original input."""
+    if not session or not request:
+        return None
+    identifiers = [session.get('thread_id'), request.get('run_id'), request.get('digest')]
+    if not all(isinstance(item, str) and item for item in identifiers):
+        return None
+    return _digest(identifiers)
+
+
+def receipt_status(session, request, context, checked=False):
+    if not session or not request:
+        return {'state': 'not_found', 'recoverable': False, 'remote_checked': False}
+    identity = receipt_identity(session, request)
+    state = request['state']
+    status = {'state': state, 'recoverable': bool(identity) and state in ('polling', 'tools_ready', 'completed'),
+              'remote_checked': checked, 'remote_terminal': request.get('remote_terminal', False)}
+    if (context or {}).get('pin_receipt'):
+        status['checked_receipt'] = identity
+    return status
+
+
 def session_context(binding, purpose, context=None):
     context = dict(context or {})
     if context.get('run_id') or context.get('step_id'):
@@ -186,14 +208,37 @@ class AssistantsGateway:
         digest = _digest([purpose, clean])
         hashes = [_digest(message) for message in clean]
         deadline = self.clock() + (min(600,self.deadline_seconds) if approved else self.deadline_seconds)
+        read_only = (context or {}).get('recovery_read_only') is True
+        if read_only and not resume:
+            raise GatewayError('唯讀恢復必須使用已核對的原請求。')
         remaining=(context or {}).get('request_deadline_seconds')
         if remaining is not None:
             if isinstance(remaining,bool) or not isinstance(remaining,(int,float)) or not 0<remaining<=600:
                 raise GatewayError('工作期限無效或已過期；未派發。')
-            deadline=min(deadline,self.clock()+remaining)
+            # Keyring and TLS setup may have consumed the entire remaining budget.
+            if 'request_deadline_at' in context:
+                remaining=min(remaining, context['request_deadline_at']-time.time())
+            if remaining<=0 and resume:
+                read_only=True
+            elif remaining<=0:
+                raise GatewayError('AGENT_TIME_LIMIT：工作時間已達上限，未派發。')
+            else:
+                deadline=min(deadline,self.clock()+remaining)
         with self.ledger.session(key):
             session = self.ledger.get_session(key) or {'thread_id': None, 'history': [], 'active': None}
             request = self.ledger.get_request(key, rid)
+            if resume:
+                identity = receipt_identity(session, request)
+                if not identity or identity != context.get('checked_receipt', identity):
+                    raise GatewayError('原請求收據缺失或已變更，未重新送出。')
+                if not receipt_status(session, request, context)['recoverable']:
+                    raise GatewayError('原請求已停止或結果不明，未重新送出。')
+            if read_only:
+                # The original budget is exhausted. Allow one status read and
+                # the matching result only, with a bounded transport timeout.
+                deadline = self.clock() + self.timeout
+                if cancelled():
+                    raise GatewayError('工作已停止，未讀取原請求。')
             if request:
                 if request.get('search_fingerprint',fingerprint([]))!=policy_hash:
                     raise GatewayError('搜尋授權已改變；舊請求不能套用新的工具權限。')
@@ -258,12 +303,16 @@ class AssistantsGateway:
                                      thread_id=session['thread_id'], run_id=request['run_id'])
                 while True:
                     if cancelled():
+                        if read_only:
+                            raise GatewayError('工作已停止，未送出取消請求。')
                         self._cancel(key, session, rid, request, deadline)
                     if getattr(run, 'id', None) != request['run_id'] or getattr(run, 'thread_id', None) != session['thread_id']:
                         raise GatewayError('組織回覆工作識別不一致，已停止處理。')
                     status = getattr(run, 'status', None)
                     if status == 'completed':
                         break
+                    if read_only and status in ('requires_action', 'queued', 'in_progress', 'cancelling'):
+                        raise GatewayError('AGENT_TIME_LIMIT：工作時間已達上限，遠端尚無可讀取的完成結果。')
                     if status == 'requires_action':
                         run=self._search(run,approved,key,session,rid,request,deadline,cancelled,(context or {}).get('reserve_tool_round'))
                         continue
@@ -283,6 +332,8 @@ class AssistantsGateway:
                                      thread_id=session['thread_id'], run_id=request['run_id'])
                 result = self._read_text(session['thread_id'], request['run_id'], deadline)
                 if cancelled():
+                    if read_only:
+                        raise GatewayError('工作已停止，未送出取消請求。')
                     self._cancel(key, session, rid, request, deadline)
                 request.update(state='completed', result=result, remote_terminal=True)
                 session['history'] = hashes + [_digest({'role': 'assistant', 'content': result})]
@@ -415,6 +466,4 @@ class AssistantsGateway:
                 except AssistantFailure:raise
                 except Exception:
                     raise GatewayError('無法確認遠端工作狀態；沒有重新執行。') from None
-            return {'state': request['state'], 'recoverable': bool(request.get('run_id')) and
-                    request['state'] not in STOPPED,
-                    'remote_checked': checked, 'remote_terminal': request.get('remote_terminal', False)}
+            return receipt_status(session, request, context, checked)

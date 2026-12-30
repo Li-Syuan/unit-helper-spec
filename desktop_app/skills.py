@@ -4,6 +4,7 @@ import json
 import re
 import time
 from concurrent.futures import Future
+from contextlib import nullcontext
 from datetime import datetime
 from .core import dumps, stamp, uid, utcnow, TAIPEI
 from .gateways import GatewayError
@@ -108,6 +109,10 @@ class SkillProfiles:
             if role=='autonomous':
                 from .autonomous import demo_decision
                 return dumps(demo_decision(json.loads(messages[0]['content'].split('\n工作資料：',1)[1]),binding['profile_id']))
+            if role in ('rag','compose') and getattr(self,'exercise_goal',None):
+                from .agent_demo import report
+                if json.loads(messages[-1]['content'].split('\n核准工作與輸入：',1)[1]).get('goal')==self.exercise_goal:
+                    return dumps({'text':report(role),'facts':{}})
             if role=='assess':return dumps({'decision':'complete','step_id':'','reason':'離線示範已取得合成成果；不代表真實來源已驗證。'})
             return dumps({'text':'【離線示範】已依指定資料展示'+('搜尋' if role=='rag' else '整理')+'流程；沒有查詢即時資料，也不是真實 AI 分析。','facts':{}})
         return self.base.respond(messages,'workflow_plan' if role in {'planner','assess','autonomous'} else 'workflow_step',binding,
@@ -249,16 +254,20 @@ class SkillService:
                 if status.get('state')=='completed' or status.get('remote_terminal'):
                     db.execute("UPDATE skill_plan_requests SET state='settled' WHERE workflow_id=? AND revision=?",(wid,rev))
             return dict(status,revision=rev,recoverable=bool(status.get('recoverable')) and r['revision']==rev and r['state']=='draft')
-        return self._remote(r['planner']['profile_id'],check)
+        return self._remote(r['planner']['profile_id'],check,planning_id=wid)
     def recover(self,wid):
         status=self.inspect(wid)
         if not status.get('recoverable'):raise ValueError('沒有可安全取回的原規劃結果；未知送出不重試。')
-        with self.engine._lock:
+        agents=getattr(self.workflows,'agents',None)
+        dialogue=agents.session.dialogue if agents else None
+        with self.engine._lock, (dialogue.lock if dialogue else nullcontext()):
             self.engine._ensure_open();r=self.workflows.get(wid);self.workflows._editable(r,status['revision'])
+            source=(agents.link(wid) or {}).get('source_thread') if agents else None
             with self.store.connection() as db:db.execute("UPDATE workflows SET state='planning',error='' WHERE id=?",(wid,))
             future=self.engine._pool.submit(self.workflows._plan,wid,r['revision'],True)
             self.workflows.planning[wid]=future;self.engine._futures.add(future)
             future.add_done_callback(lambda f:self.workflows._planning_done(wid,f))
+            if source:dialogue.watch_planning(source,future)
         return self.state(wid) if self.link(wid) else self.workflows.snapshot(wid)
     def discuss(self,wid,revision,text,values):
         with self.engine._lock:
@@ -335,14 +344,19 @@ class SkillService:
     def dismiss(self,wid):
         with self.engine._lock:self.workflows.previews.pop(wid,None)
         return self.state(wid)
-    def _remote(self,pid,operation,exclusive=True):
+    def _remote(self,pid,operation,exclusive=True,*,planning_id=None):
         """Register real synchronous I/O with the Engine's close/profile-change guard."""
         with self.engine._lock:
             self.engine._ensure_open()
             if exclusive and self.engine.has_inflight():raise ValueError('請等待現有工作結束，再產生草稿、檢查或測試助理。')
             if pid in self.busy:raise ValueError('此助理仍有 Skill 測試或草稿請求。')
             binding=self.profiles.snapshot(pid);self.profiles.validate(binding)
-            self.busy.add(pid);future=Future();self.engine._futures.add(future)
+            future=Future()
+            agents=getattr(self.workflows,'agents',None)
+            if planning_id and agents:
+                source=(agents.link(planning_id) or {}).get('source_thread')
+                agents.session.dialogue.watch_planning(source,future)
+            self.busy.add(pid);self.engine._futures.add(future)
         try:
             result=operation(binding)
             with self.engine._lock:

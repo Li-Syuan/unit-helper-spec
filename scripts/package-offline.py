@@ -41,7 +41,7 @@ def main():
     (package/'OFFLINE-START-HERE.txt').write_text(
         f'QA agent {__version__}\n來源提交：{commit}\n\n'
         '1. 解壓縮完整資料夾，不要直接在ZIP中執行。\n'
-        '2. 組織提供Python恰好3.10.4 x64完整安裝（含Tk）、WebView2 Runtime與.NET Framework 4.6.2以上。\n'
+        '2. 組織提供 Python 恰好 3.10.4 x64（含 venv 與 ensurepip）、WebView2 Runtime 與 .NET Framework 4.6.2 以上。\n'
         '3. 解壓到新的專案資料夾，保留舊專案／環境。關閉App。用CMD執行：install-offline.bat "C:\\approved\\Python3104\\python.exe"。不使用PowerShell；已有.venv拒絕覆寫。\n'
         '   或直接用核准Python執行scripts/install-offline.py --offline-bundle wheelhouse。\n'
         '   安裝後執行 test-company.bat：完整離線回歸與WebView合成旅程。公司API仍未驗證。\n'

@@ -172,6 +172,9 @@ class ProfileTests(unittest.TestCase):
 class WindowsCredentialTests(unittest.TestCase):
     def test_real_windows_credential_roundtrip_isolated(self):
         vault=CredentialVault();account='test-'+uuid.uuid4().hex
+        # WinVault moves previous credentials on a shared service to another
+        # target. Isolate the service too, not just the synthetic account.
+        vault.SERVICE='QAagent.SyntheticCheck.'+uuid.uuid4().hex
         try:
             vault.set(account,'synthetic-one');self.assertEqual(vault.get(account),'synthetic-one')
             vault.set(account,'synthetic-two');self.assertEqual(vault.get(account),'synthetic-two')

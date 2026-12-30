@@ -1,6 +1,6 @@
 """Headless application assembly for the WebView presentation.
 
-All business gates remain in the existing services. This module does not own Tk.
+WebView2 and the CLI use the same services and authorization checks.
 """
 import copy
 import threading
@@ -85,6 +85,8 @@ class WebSession:
             self.continuity=Continuity(self);self.skills.continuity=self.continuity
             from .agent_jobs import AgentJobs
             self.agents=AgentJobs(self)
+            from .office import OfficeDesk
+            self.office=OfficeDesk(self)
             from .workspace_turns import WorkspaceTurns
             self.workspace=WorkspaceTurns(self)
             use_defaults=(config is None) if deployment_defaults is None else deployment_defaults is True
@@ -109,6 +111,12 @@ class WebSession:
             try:
                 self.assert_identity()
                 self.engine.tick()
+            except Exception:self.scheduler_error=True
+            try:
+                self.office.routines.tick()
+            except Exception:self.scheduler_error=True
+            try:
+                self.office.editions.tick()
             except Exception:self.scheduler_error=True
 
     def close(self):

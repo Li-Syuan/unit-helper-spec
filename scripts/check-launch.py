@@ -22,16 +22,6 @@ def check_environment(project, check_sdk=False, check_web=False):
                      'desktop_app/assets/qa-agent.ico', 'desktop_app/assets/qa-agent.png'):
         if not (project / relative).is_file():
             raise LaunchCheckError('REQUIRED_PROJECT_FILE_MISSING: ' + relative)
-    try:
-        tkinter = importlib.import_module('tkinter')
-        root = tkinter.Tk()
-        try:
-            root.withdraw()
-            root.update_idletasks()
-        finally:
-            root.destroy()
-    except Exception as exc:
-        raise LaunchCheckError('TCL_TK_UNAVAILABLE') from exc
     if check_sdk:
         try:
             importlib.import_module('openai')
@@ -44,11 +34,17 @@ def check_environment(project, check_sdk=False, check_web=False):
             raise LaunchCheckError('LANGGRAPH_MISSING_USE_OFFLINE_INSTALLER') from exc
     if check_web:
         try:
-            for module in ('webview','markdown_it','bleach','dotenv'):importlib.import_module(module)
-            sys.path.insert(0,str(project))
-            from desktop_app.web_environment import runtime_available
-            if not runtime_available():raise LaunchCheckError('WEBVIEW2_OR_DOTNET_MISSING_USE_START_TK')
-        except ImportError as exc:raise LaunchCheckError('WEB_PACKAGES_MISSING_UPDATE_REQUIREMENTS_LOCK') from exc
+            for module in ('webview', 'markdown_it', 'bleach', 'dotenv'):
+                importlib.import_module(module)
+            sys.path.insert(0, str(project))
+            try:
+                from desktop_app.web_environment import runtime_available
+            finally:
+                sys.path.pop(0)
+        except Exception as exc:
+            raise LaunchCheckError('WEB_PACKAGES_MISSING_USE_OFFLINE_INSTALLER') from exc
+        if not runtime_available():
+            raise LaunchCheckError('WEBVIEW2_OR_DOTNET_MISSING')
 
 
 def main():

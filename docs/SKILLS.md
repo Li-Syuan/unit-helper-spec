@@ -1,6 +1,6 @@
 # 自建 Skill 與單助理 Plan mode
 
-0.23.0 提供「我的 Skills」。Skill 是你保存的工作方法，不是可執行程式或工具授權。同一位助理依序規劃、搜尋及整理；這不等於不同模型獨立覆核。WebView 與 CLI 共用 SkillService、WorkflowService、LangGraph 及原排程器，Tk 備用保留舊功能。
+0.23.0 提供「我的 Skills」。Skill 是你保存的工作方法，不是可執行程式或工具授權。同一位助理依序規劃、搜尋及整理；這不等於不同模型獨立覆核。WebView 與 CLI 共用 SkillService、WorkflowService、LangGraph 及原排程器。
 
 ## 第一次使用
 

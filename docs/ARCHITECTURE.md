@@ -2,7 +2,7 @@
 
 偏好圖文閱讀可開啟 [架構說明 HTML](ARCHITECTURE.html)。下載後用瀏覽器離線閱讀，包含深淺主題、可展開的工作流程與列印；本頁保留詳細 Mermaid 圖與程式對照。
 
-這份文件以 **1.0.0rc5** 的現有程式為準，於 2026-10-27 核對，程式基準為 `aae9836`。圖中呈現已存在的實作與接線邊界；實作存在不代表已通過現場驗收。實際測試狀態見[驗證紀錄](VALIDATION.md)。
+這份文件以 **1.0.0rc5** 為基準。2026-12-29 補上 WebView2 公司包的分段工作與恢復行為。圖中呈現已存在的實作與接線邊界，現場驗收狀態見[驗證紀錄](VALIDATION.md)。
 
 先看總覽，再依需要閱讀對話、代理、排程、資料與診斷六張圖。GitHub 可直接顯示各圖。實線表示現有路徑；虛線表示選用、核對或待接線關係，節點文字會註明差別。
 
@@ -16,7 +16,6 @@ flowchart TB
     subgraph DESKTOP["Windows 本機工作台 · Python 3.10.4"]
         WEB["主要介面<br/>WebView2 + HTML / CSS / JS"]
         CLI["CLI<br/>qa.bat / desktop_app.cli"]
-        TK["Tkinter 備用介面<br/>保留既有功能，非主介面全量對等"]
         BR["WebBridge<br/>固定操作白名單與輸入檢查"]
         SESSION["WebSession 組裝共用服務<br/>身分檢查、工作區鎖與生命週期"]
         TALK["WorkspaceTurns + DialogueService<br/>對話、需求建議、工作連結"]
@@ -33,7 +32,6 @@ flowchart TB
     PLUGIN["達哥 pluginapi<br/>只允許人工核准的搜尋工具"]
     USER --> WEB
     USER --> CLI
-    USER --> TK
     WEB --> BR
     CLI --> BR
     BR --> SESSION
@@ -42,8 +40,6 @@ flowchart TB
     SESSION --> LOCAL
     TALK --> JOB
     JOB --> EXEC
-    TK --> EXEC
-    TK --> PROFILE
     EXEC --> GRAPH
     TALK --> PROFILE
     GRAPH -->|經 WorkflowService 派發| PROFILE
@@ -61,9 +57,9 @@ flowchart TB
     class BR,PROFILE guard
 ```
 
-總覽合併了相關模組，箭頭表示主要呼叫與資料使用關係。`WebSession` 負責組裝服務，並不是第二套工作引擎。Tk 自行組裝既有服務，不經 WebBridge，也不保證提供全部新版對話功能。
+總覽合併了相關模組，箭頭表示主要呼叫與資料使用關係。`WebSession` 負責組裝服務，並不是第二套工作引擎。桌面工作區及登入介面統一使用 WebView2，原 Tk 入口已移除。
 
-主要程式入口為 [web_session.py](../desktop_app/web_session.py)、[web_bridge.py](../desktop_app/web_bridge.py)、[ui.py](../desktop_app/ui.py) 與 [cli.py](../desktop_app/cli.py)。
+主要程式入口為 [web_session.py](../desktop_app/web_session.py)、[web_bridge.py](../desktop_app/web_bridge.py)、[web_app.py](../desktop_app/web_app.py) 與 [cli.py](../desktop_app/cli.py)。
 
 ## 2. 對話如何變成待確認工作
 
@@ -151,12 +147,16 @@ flowchart TB
 |---|---|---|
 | `search` | 呼叫選定達哥助理，允許既有核准搜尋工具。 | 工具名稱、參數與來源範圍受批准快照及 policy 限制。 |
 | `delegate` | 把指定輸入交給本次選入且已驗證的文字角色。 | 目前依序執行，不是同時啟動多個子代理。 |
-| `compose` | 將指定前置成果整理成最終文字。 | 不能補造來源；資料與格式檢查不等於證明所有敘述正確。 |
+| `compose` | 整理本段成果，最後一段整合前面所有產出。未分段時直接整理最終成果。 | 不能補造來源。資料與格式檢查不能證明所有敘述正確。 |
 | `ask` | 回報仍缺哪些資訊，交回使用者處理。 | 不能自行擴大目標或批准範圍。 |
 
 主助理負責提案與決策，本機服務負責授權和執行。單一 Assistant ID 可以分階段工作，但這不是獨立多模型覆核。不同階段的遠端上下文依既有 session 規則隔離，只傳指定輸入。
 
 預設上限為 6 個動作、12 次模型請求、600 秒。決策及工具結果續答均計入請求額度，恢復不重置。`requires_action` 只允許核准搜尋，經同源 `/pluginapi` 執行後提交 tool outputs；模型提供的 URL 或命令不會變成新的工具。
+
+單一助理、未選搜尋或其他助理的多段文字工作，在批准快照新增 `agent.composition_stages`，固定階段順序與各段輸入。每段仍走 `decide → act`。程式由快照產生階段號碼及最後一段標記，模型只可在本段決定做法或補問。舊快照不補寫。檢視進度只讀取工作及步驟資料，階段成功才計入完成數。
+
+使用者要求恢復時，工作服務將既有請求的 thread、run 與輸入摘要核對值寫入 `resume_steps`。只把經過核對的步驟當成舊請求。取得原帳本鎖後再驗一次，若紀錄遺失或已改變就停止。未執行的後續步驟沿用原期限與請求餘額。期限過後只允許明確取回快取或以 GET 讀取既有結果，不派發後續工作。重新交辦另建工作，先連回對話才開始新規劃。規劃期間每個未結束請求都會阻擋刪除來源。
 
 執行核對主 task、步驟收據、遠端請求帳本及 checkpoint。checkpoint 不是成功證明，也不是 exactly-once 保證。已知 run 或快取可沿原識別檢查與恢復，未知 POST 不換 ID 重送，取消後的晚到回覆不變成功。
 
@@ -181,9 +181,9 @@ flowchart LR
 
 WebSession 的排程迴圈約每三秒檢查一次，資料庫保存 UTC，使用者看台北時間。每次排程注入當次日期，不沿用首次試跑的相對日期。漏跑沿現有類型規則處理，不保證準點，也不大量補跑；工作流程中斷、未知結果或待人工恢復不能以重新排程繞過。
 
-系統匣只保留原程序，不是 Windows service。真正退出會停止新派發、保存草稿、取消並等待真實請求收尾，最後釋放工作區鎖。Tk 備用也沿用 `Engine.tick`，但沒有新增 WebView 的系統匣流程。
+系統匣只保留原程序，不是 Windows service。真正退出會停止新派發、保存草稿、取消並等待真實請求收尾，最後釋放工作區鎖。
 
-WebView、Tk 與 CLI 不能同時開啟相同工作區。CLI 可操作共用服務，但預設不啟動排程器。舊單助理日報走 `AssistantBriefings`，舊查詢與 Groq 報告沿原處理器；它們共用 Engine 的工作及排程基礎，不另開背景排程服務。
+WebView2 與 CLI 不能同時開啟相同工作區。CLI 可操作共用服務，但預設不啟動排程器。舊單助理日報走 `AssistantBriefings`，舊查詢與 Groq 報告沿原處理器；它們共用 Engine 的工作及排程基礎，不另開背景排程服務。
 
 對照 [web_session.py](../desktop_app/web_session.py)、[web_app.py](../desktop_app/web_app.py)、[tray.py](../desktop_app/tray.py)、[core.py](../desktop_app/core.py)、[assistant_briefings.py](../desktop_app/assistant_briefings.py) 與 [work_orders.py](../desktop_app/work_orders.py)。
 
@@ -233,7 +233,7 @@ flowchart TB
 
 預設資料根目錄是 `%LOCALAPPDATA%\UnitHelperLocal`，可由 `UNITHELPER_DATA_DIR` 指定。選用組織登入時，`LoginSession.directory` 依穩定 subject 雜湊建立 `users/<SHA256>` 工作區。這是應用資料隔離，不宣稱等同 Windows ACL 或遠端多租戶授權。
 
-`identity_mode=company` 先經原生登入視窗與 `company_auth.authenticate`，成功後才建立 Store 與排程器。AD hook 目前是待接線介面，未配置即拒絕登入；不能用示範身分冒充 AD。一般本機模式不要求部署 AD。對照 [authentication.py](../desktop_app/authentication.py)、[company_auth.py](../desktop_app/company_auth.py)、[login_view.py](../desktop_app/login_view.py) 與 [config.py](../desktop_app/config.py)。
+`identity_mode=company` 先經WebView2 登入視窗與 `company_auth.authenticate`，成功後才建立 Store 與排程器。AD hook 目前是待接線介面，未配置即拒絕登入；不能用示範身分冒充 AD。一般本機模式不要求部署 AD。對照 [authentication.py](../desktop_app/authentication.py)、[company_auth.py](../desktop_app/company_auth.py)、[web_login.py](../desktop_app/web_login.py) 與 [config.py](../desktop_app/config.py)。
 
 長期記憶是使用者明確保存的筆記，預設同助理隔離。新對話採固定記憶快照；Skill 只使用明確選入並納入預覽的內容。它不是向量資料庫，也不是自動學習所有對話。原文接續、摘要及匯出都有明確操作邊界，見 [continuity.py](../desktop_app/continuity.py)。
 
@@ -276,7 +276,7 @@ flowchart LR
 | 舊每日搜尋交辦 | [work_orders.py](../desktop_app/work_orders.py)、[assistant_briefings.py](../desktop_app/assistant_briefings.py) | 相容入口，共用原 Engine，未啟用草稿不自動變排程。 |
 | 個人 Groq 試用 | [trial.py](../desktop_app/trial.py)、[report_engine.py](../desktop_app/report_engine.py) | 明確選用、獨立資料區；只此試用入口讀專案 `.env` 的 Groq key。真實服務失敗不切換到它。 |
 | 作者、手冊與回報 | [about.py](../desktop_app/about.py)、[experience.py](../desktop_app/experience.py)、[support.py](../desktop_app/support.py) | 作者三欄白名單、離線手冊、本機回報與安全匯出；沒有中央 issue 後台。 |
-| 顯示與外觀 | [WebView 入口](../desktop_app/web_assets/index.html)、[theme.py](../desktop_app/theme.py)、[display.py](../desktop_app/display.py) | WebView 主介面，Tk 保留品牌、主題及 DPI 處理；不是網頁遠端下載 UI。 |
+| 顯示與外觀 | [WebView 入口](../desktop_app/web_assets/index.html)、[theme.py](../desktop_app/theme.py)、[display.py](../desktop_app/display.py) | 桌面介面只使用隨包的 WebView2 頁面，保留品牌、主題和 DPI 處理。 |
 
 資料輸出與畫面 HTML 由 [web_render.py](../desktop_app/web_render.py) 處理 Markdown 和清理。模型回覆、Skill 與匯入內容都視為資料，不能呼叫任意 bridge 方法、shell 或本機路徑。
 
@@ -284,7 +284,7 @@ flowchart LR
 
 GitHub 提供原始碼、設定範例及 `offline-app/packages` 中的 69 個鎖定 wheels。離線安裝器先核對 manifest、lock 與檔案雜湊，再用核准的 Python 3.10.4 建立 `.venv`，不連外補件或覆寫既有環境。Python、WebView2 與 .NET 仍由部署者準備，不能把 wheelhouse 當成完整作業系統安裝包。
 
-日常入口是 `start-app.bat`，備用入口為 `start-tk.bat`，開發與整合入口是 `qa.bat`。程式碼可從 GitHub 下載，私人設定、憑證、使用者資料及 `.venv` 不隨 Git 交付。[離線說明](../offline-app/README.md) 與 [開發指南](DEVELOPMENT.md) 包含實際操作。
+公司包入口是 `START.bat`，原始碼入口為 `company-start.bat`，開發與整合入口是 `qa.bat`。程式碼可從 GitHub 下載，私人設定、憑證、使用者資料及 `.venv` 不隨 Git 交付。[離線說明](../offline-app/README.md) 與 [開發指南](DEVELOPMENT.md) 包含實際操作。
 
 `.github` 的開發角色、prompt 及 `qa-map / qa-fix / qa-review` 是給 Copilot 的接手流程，不是 App 裡的助理，也不在執行時載入 pstack。App Skill 與開發 Skill 必須分開理解。
 

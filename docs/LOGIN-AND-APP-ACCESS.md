@@ -2,13 +2,13 @@
 
 ## 為何原本沒有登入頁
 
-既有原生登入頁位於 desktop_app/login_view.py。identity_mode=company 在 Web/Tk 開資料庫及啟動排程前要求 company_auth.py 驗證；預設 demo 直接開本機工作區，--login-preview 僅預覽畫面。公司 hook 目前 is_configured=False，沒有完成 AD 接線；登入會停止，不自動退回本機或 admin。
+登入頁位於 desktop_app/web_login.py 和 desktop_app/web_assets/login.html。identity_mode=company 在 WebView2 開資料庫及啟動排程前要求 company_auth.py 驗證；預設 demo 直接開本機工作區，--login-preview 僅預覽畫面。公司 hook 目前 is_configured=False，沒有完成 AD 接線；登入會停止，不自動退回本機或 admin。
 
 ## 離線展示
 
 執行 `start-demo-login.bat`（等同 `.venv\Scripts\python.exe -m desktop_app --demo-login`），使用 **admin / admin**。這是明示且獨立的合成 fixture，不是管理員權限、AD 帳號或公司預設帳密。帳號欄不預填密碼，密碼不保存／記錄；登入成功後只開新建的空白暫存工作區，不載入原設定、keyring 索引或歷史。關閉清除展示工作區；沒有「記住登入」。Python 記憶體不宣稱安全抹除。
 
-展示禁止公司連線設定、助理／金鑰變更及 metadata probe，沒有真實 API／Oracle。右下「登出並關閉工作區」經確認後撤銷本次記憶體階段、阻止新操作並關閉視窗。一般本機入口仍保留；它不是公司授權入口。--demo-login 不能混用 --config、--groq-trial、--login-preview 或 Tk。
+展示禁止公司連線設定、助理／金鑰變更及 metadata probe，沒有真實 API／Oracle。右下「登出並關閉工作區」經確認後撤銷本次記憶體階段、阻止新操作並關閉視窗。一般本機入口仍保留；它不是公司授權入口。--demo-login 不能混用 --config、--groq-trial、--login-preview 或 --agent-demo。
 
 ## 公司與人事使用資格
 

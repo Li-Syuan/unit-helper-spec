@@ -50,7 +50,7 @@
 ## 驗證
 
 ```powershell
-.\.venv\Scripts\python.exe -m unittest tests.test_query_schema tests.test_ui tests.test_core -v
+.\.venv\Scripts\python.exe -m unittest tests.test_query_schema tests.test_web tests.test_core -v
 ```
 
-測試包含非日期模板、改名日期、六種欄位、精度、Plan 批准前不執行、失效模板、舊 DEMO 排程及最小視窗。這些為合成資料及本機 Tk 驗證，不代表組織 Oracle 或 Excel 已驗收。
+測試包含非日期模板、改名日期、六種欄位、精度、Plan 批准前不執行、失效模板、舊 DEMO 排程及最小視窗。這些是合成資料與本機測試，不代表組織 Oracle 或 Excel 已驗收。

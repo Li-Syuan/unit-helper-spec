@@ -330,14 +330,14 @@ class Profiles:
             if p['id']=='demo' or d['wire_mode']!='assistants':
                 return {'state':'unsupported','recoverable':False,'remote_checked':False}
             from .assistant_sessions import AssistantSessions
-            from .assistants_gateway import session_context
+            from .assistants_gateway import session_context, receipt_status
             key,rid,_,_=session_context(binding,'chat',context)
-            request=AssistantSessions(self.path.parent/'assistant-sessions.sqlite3').get_request(key,rid)
-            if not request:return {'state':'not_found','recoverable':False,'remote_checked':False}
+            ledger=AssistantSessions(self.path.parent/'assistant-sessions.sqlite3')
+            request=ledger.get_request(key,rid)
+            status=receipt_status(ledger.get_session(key),request,context)
+            if not request:return status
             if not remote or request['state']=='completed':
-                return {'state':request['state'],'recoverable':bool(request.get('run_id')) and request['state'] not in
-                        ('failed','cancelled','cancel_requested','tools_blocked','tool_outcome_unknown','tool_submit_unknown'),
-                        'remote_checked':False,'remote_terminal':request.get('remote_terminal',False)}
+                return status
             api_key=self.key(binding)
         client=self._assistants_client(d,p,api_key,binding)
         try:return client.inspect_request(context=context,remote=True)

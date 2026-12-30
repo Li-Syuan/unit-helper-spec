@@ -1,12 +1,13 @@
-"""Publisher fields use synthetic fixtures; never read private publisher.json."""
+"""Publisher fields use synthetic fixtures. Never read private publisher.json."""
 import json
 from pathlib import Path
 import tempfile
-import tkinter as tk
 from unittest import TestCase
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 from desktop_app import about
+from desktop_app.web_bridge import WebBridge
+from desktop_app.web_session import WebSession
 
 
 class PublisherInfoTests(TestCase):
@@ -65,118 +66,17 @@ class PublisherInfoTests(TestCase):
                          {'author': {'employee_id': '', 'name': '', 'phone': ''}})
         self.assertEqual(about.publisher_info(path), {field: about.UNSET for field in about.FIELD_LIMITS})
 
-
-class PublisherTkTests(TestCase):
-    def test_navigation_author_popover_is_local_themed_and_dismissible(self):
-        from tkinter import ttk
-        from desktop_app.display import Display
-        from desktop_app.experience import ExperienceMixin
-        from desktop_app.navigation import Navigation
-        from desktop_app.theme import Appearance
-
-        with tempfile.TemporaryDirectory() as directory, patch.object(about, 'publisher_info', return_value={
-                'employee_id': 'SYNTHETIC-007', 'name': '合成作者', 'phone': 'SYNTHETIC-PHONE'}) as publisher:
-            root = tk.Tk()
-            root.geometry('680x460')
-            helper = ExperienceMixin()
-            helper.root = root
-            helper.display = Display(root)
-            helper.appearance = Appearance(root, 'dark')
-            helper.palette = helper.appearance.colors
-            helper.identity = {'mode': 'company', 'name': '合成登入者'}
-            helper.preferences_path = Path(directory) / 'ui-preferences.json'
-            helper.brand_icon = None
-            helper.ui_images = {}
-            helper.safe = lambda action: action()
-            helper.button = lambda parent, text, command, style: ttk.Button(parent, text=text, command=command, style=style)
-            for name in ('resume_form', 'new_chat', 'toggle_more_tools', 'manage_conversations',
-                         'history_context', 'choose_chat', 'background', 'workspace_theme', 'route_changed'):
-                setattr(helper, name, Mock())
-            surface = ttk.Frame(root)
-            surface.pack(fill='both', expand=True)
-            outside = ttk.Button(surface, text='其他控制項')
-            outside.pack(side='right')
-            navigation = Navigation(helper, surface)
-            try:
-                navigation.initialize()
-                root.update()
-                self.assertIn('合成登入者', navigation.identity['text'])
-                self.assertNotIn('非 AD', navigation.identity['text'])
-                for state, geometry in (('normal', '1024x720'), ('normal', '680x460'), ('zoomed', None)):
-                    root.state(state)
-                    if geometry:
-                        root.geometry(geometry)
-                    root.update()
-                    self.assertTrue(navigation.author.winfo_ismapped())
-                    self.assertGreaterEqual(navigation.author.winfo_y(), 0)
-                    self.assertLessEqual(navigation.author.winfo_y() + navigation.author.winfo_height(), navigation.side.winfo_height())
-                root.state('normal')
-                root.geometry('680x460')
-                root.update()
-                navigation.author.invoke()
-                root.update()
-                popover = helper.author_popover
-                self.assertIsNotNone(popover.window)
-                self.assertIsNone(root.grab_current())
-                for value in ('合成作者', 'SYNTHETIC-007', 'SYNTHETIC-PHONE'):
-                    self.assertIn(value, popover.details['text'])
-                window = popover.window
-                for theme in ('light', 'dark'):
-                    helper.appearance.configure(theme)
-                    root.update()
-                    self.assertIs(popover.window, window)
-                    self.assertEqual(window['background'], helper.appearance.colors.BG)
-                outside.event_generate('<ButtonPress-1>', x=2, y=2)
-                root.update()
-                self.assertIsNone(popover.window)
-                self.assertEqual(popover.bindings, [])
-                navigation.toggle_sidebar()
-                root.update()
-                self.assertTrue(navigation.author.winfo_ismapped())
-                self.assertEqual(navigation.author._nav_title, '作者')
-                navigation.author.invoke()
-                self.assertTrue(popover.window.bind('<Escape>'))
-                self.assertEqual(popover._escape(), 'break')
-                self.assertIsNone(popover.window)
-                navigation.author.invoke()
-                popover.close_button.invoke()
-                self.assertIsNone(popover.window)
-                navigation.author.invoke()
-                navigation.author.invoke()
-                self.assertIsNone(popover.window)
-                self.assertEqual(publisher.call_count, 4)
-                for name in ('resume_form', 'new_chat', 'toggle_more_tools', 'manage_conversations',
-                             'history_context', 'choose_chat', 'background'):
-                    getattr(helper, name).assert_not_called()
-            finally:
-                navigation.close()
-                root.destroy()
-
-    def test_about_displays_shared_author_fields_and_keeps_license_entry(self):
-        from desktop_app.display import Display
-        from desktop_app.experience import ExperienceMixin
-        from desktop_app.theme import Appearance
-
-        with tempfile.TemporaryDirectory() as directory:
-            publisher_root = Path(directory)
-            (publisher_root / 'publisher.json').write_text(json.dumps({'author': {
-                'employee_id': 'SYNTHETIC-007', 'name': '合成作者', 'phone': 'SYNTHETIC-PHONE'}}), encoding='utf-8')
-            root = tk.Tk()
-            root.withdraw()
-            helper = ExperienceMixin()
-            helper.root = root
-            helper.display = Display(root)
-            helper.appearance = Appearance(root, 'dark')
-            try:
-                with patch.object(about, 'ROOT', publisher_root):
-                    window = helper.show_help('關於')
-                    root.update()
-                    text = window.help_content.get('1.0', 'end-1c')
-                    self.assertIn('工號：SYNTHETIC-007', text)
-                    self.assertIn('姓名：合成作者', text)
-                    self.assertIn('電話：SYNTHETIC-PHONE', text)
-                    self.assertEqual(str(window.help_content['state']), 'disabled')
-                    self.assertIn('第三方套件授權', window.help_toc.get(0, 'end'))
-                    window.destroy()
-            finally:
-                root.destroy()
+    def test_webview_uses_fixed_author_source_without_dispatch(self):
+        self.write({'author': {'name': '合成作者'}, 'private_note': 'DO_NOT_EXPOSE'})
+        alternate = self.root / 'alternate.json'
+        alternate.write_text('{"author":{"name":"DO_NOT_EXPOSE"}}', encoding='utf-8')
+        session = WebSession(directory=self.root / 'workspace', start_scheduler=False, deployment_defaults=False)
+        self.addCleanup(session.close)
+        with patch.object(about, 'ROOT', self.root), patch.object(session.profiles, 'respond') as send:
+            result = WebBridge(session).call('about', {'path': str(alternate)})
+            self.assertTrue(result['ok'], result)
+            self.assertEqual(result['data']['author']['name'], '合成作者')
+            self.assertIn('第三方套件授權', result['data']['text'])
+            self.assertNotIn('DO_NOT_EXPOSE', str(result))
+            self.assertEqual(session.store.tasks(), [])
+            send.assert_not_called()

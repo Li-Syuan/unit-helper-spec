@@ -1,57 +1,45 @@
-"""Real Tk, synthetic-only coverage for the read-only workflow progress views."""
-import copy
-import gc
+"""WebBridge workflow snapshots with synthetic replies and no network."""
 import json
 import tempfile
 import threading
 import time
 import unittest
-from pathlib import Path
 from unittest.mock import patch
-import tkinter as tk
 
-from desktop_app.config import DEFAULT
-from desktop_app.ui import App
+from desktop_app.web_bridge import WebBridge
+from desktop_app.web_session import WebSession
 from desktop_app.workflow_presenter import detail_text, step_rows
 
 
 class WorkflowPresentationTests(unittest.TestCase):
-    def test_one_explicit_confirmation_runs_only_displayed_plan_once(self):
-        a=self.app;a.workflow_mode.set('workflow');a.change_workflow_mode()
-        a.input.insert('1.0','整理合成文字')
-        with patch.object(a.profiles,'workflow_call',side_effect=self.answer) as call:
-            a.send_chat()
-            self.wait(lambda:a.workflows.get(a.workflow_id)['state']=='ready' and not a.engine.has_inflight())
-            a.refresh_lists()
-            self.assertEqual(a.store.tasks(),[]);self.assertEqual(call.call_count,1)
-            self.assertFalse(a.workflow_consent.get())
-            self.assertIn('指定輸入',a.workflow_consent_button.cget('text'))
-            self.assertEqual(a.workflow_buttons['批准並試跑'].cget('text'),'確認執行')
-            a.workflow_buttons['批准並試跑'].invoke()
-            a.confirm_workflow_from_card()
-            self.wait(lambda:not a.engine.has_inflight());a.refresh_lists()
-            self.assertEqual(len(a.store.tasks()),1)
-            self.assertEqual(a.store.tasks()[0]['state'],'succeeded')
-            self.assertFalse(a.workflow_consent.get())
-
     def setUp(self):
-        self.tmp=tempfile.TemporaryDirectory();self.root=tk.Tk();self.root.withdraw()
-        self.app=App(self.root,config=copy.deepcopy(DEFAULT),directory=Path(self.tmp.name))
-        self.pid=self.app.profiles.save('品質分析助理','synthetic-id')
-        self.app.profiles.set_workflow_capability(self.pid,['planner','analysis','compose'],verified=True,evidence='synthetic-test-only')
-        self.app.refresh_workflow_catalog();self.root.update()
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.session = WebSession(directory=temp.name, start_scheduler=False, deployment_defaults=False)
+        guard = patch.object(self.session.profiles, 'workflow_call', side_effect=AssertionError('Unexpected dispatch'))
+        guard.start()
+        self.addCleanup(guard.stop)
+        self.addCleanup(self.session.close)
+        self.bridge = WebBridge(self.session)
+        self.pid = self.session.profiles.save('品質分析助理', 'synthetic-id')
+        self.session.profiles.set_workflow_capability(
+            self.pid, ['planner', 'analysis', 'compose'], verified=True, evidence='synthetic-test-only')
+        self.cid = self.call('new_chat')
 
-    def tearDown(self):
-        self.root.update();self.app.close(force=True);self.app=None;self.root=None
-        gc.collect();self.tmp.cleanup()
+    def target(self, binding):
+        self.assertEqual(binding['profile_id'], self.pid)
+        return '品質分析助理'
 
-    def wait(self,predicate):
-        end=time.monotonic()+5
-        while time.monotonic()<end:
-            self.root.update()
-            if predicate():return
+    def call(self, name, **params):
+        result = self.bridge.call(name, params)
+        self.assertTrue(result['ok'], result)
+        return result['data']
+
+    def wait(self):
+        end = time.monotonic() + 30
+        while self.session.engine.has_inflight() and time.monotonic() < end:
             time.sleep(.01)
-        self.fail('workflow presentation timeout')
+        self.assertFalse(self.session.engine.has_inflight())
 
     def answer(self,messages,role,binding,context):
         if role=='planner':
@@ -60,73 +48,70 @@ class WorkflowPresentationTests(unittest.TestCase):
                 {'id':'s2','title':'產生日報','kind':'assistant','role':'compose','profile_id':self.pid,'instruction':'整理前置成果','inputs':['s1']}]},ensure_ascii=False)
         return json.dumps({'text':'合成成果 '+role,'facts':{}},ensure_ascii=False)
 
+    def snapshot(self):
+        record, = self.call('state', cid=self.cid)['workflows']
+        return record, step_rows(record, self.target)
+
     def prepare(self):
-        a=self.app;a.workflow_mode.set('workflow');a.change_workflow_mode()
-        a.input.insert('1.0','請分析虛構筆記，再整理日報')
-        with patch.object(a.profiles,'workflow_call',side_effect=self.answer):
-            a.send_chat();self.wait(lambda:a.workflows.get(a.workflow_id)['state']=='ready' and not a.engine.has_inflight())
-        a.refresh_lists();self.root.update()
+        with patch.object(self.session.profiles, 'workflow_call', side_effect=self.answer) as requests:
+            self.call('workflow_discuss', cid=self.cid, text='請分析虛構筆記，再整理日報', planner_id=self.pid)
+            self.wait()
+            record, rows = self.snapshot()
+            self.assertEqual(record['state'], 'ready')
+            self.assertEqual(requests.call_count, 1)
+            self.assertEqual(self.session.store.tasks(), [])
+            self.assertEqual(self.session.store.schedules(), [])
+            self.assertEqual([r['state'] for r in rows], ['unapproved', 'unapproved'])
+            self.assertIn('待批准', rows[0]['label'])
+            self.assertEqual(rows[0]['actor'], '品質分析助理')
+            text = detail_text(rows[1], record)
+            for expected in ('s1 · 分析資料', '整理前置成果', '尚無紀錄'):
+                self.assertIn(expected, text)
+            approval = dict(wid=record['id'], revision=record['revision'])
+            self.assertFalse(self.bridge.call('workflow_confirm', approval)['ok'])
+            self.assertTrue(self.call('workflow_preview', **approval)['ready'])
+            requests.assert_called_once()
+            return approval
 
-    def test_unapproved_rows_are_read_only_and_complete_text_remains_selectable(self):
-        self.prepare();a=self.app;view=a.workflow_steps_view
-        self.assertEqual(view.table.get_children(),('s1','s2'))
-        self.assertEqual(view.table.item('s1','values')[0],'01')
-        self.assertIn('品質分析助理',view.table.item('s1','values')[2])
-        self.assertIn('待批准',view.table.item('s1','values')[3])
-        self.assertEqual(a.workflow_notebook.select(),str(view))
-        with patch.object(a.profiles,'workflow_call',side_effect=AssertionError('no dispatch')):
-            view.table.selection_set('s2');view.selected()
-            self.assertEqual(view.source.cget('text'),'來源：分析資料')
-            window=a.show_workflow_step(view.rows['s2'],view.record)
-            content=window.workflow_step_text.get('1.0','end-1c')
-            self.assertIn('s1 · 分析資料',content);self.assertIn('整理前置成果',content)
-            self.assertIn('尚無紀錄',content);window.destroy()
-            a.workflow_notebook.select(a.workflow_text.master)
-            a.workflow_text.tag_add('sel','1.0','1.5');selected=a.workflow_text.get('sel.first','sel.last')
-            a.refresh_workflow_view();a.change_theme('light')
-            self.assertEqual(a.workflow_notebook.select(),str(a.workflow_text.master))
-            self.assertEqual(a.workflow_text.get('sel.first','sel.last'),selected)
-        self.assertFalse(a.store.tasks());self.assertFalse(a.store.schedules())
+    def test_one_explicit_confirmation_runs_only_displayed_plan_once(self):
+        approval = self.prepare()
+        with patch.object(self.session.profiles, 'workflow_call', side_effect=self.answer) as requests:
+            tid = self.call('workflow_confirm', **approval)
+            self.wait()
+            self.assertEqual(self.call('workflow_confirm', **approval), tid)
+            self.assertEqual(requests.call_count, 2)
+        with patch.object(self.session.profiles, 'workflow_call') as requests:
+            record, rows = self.snapshot()
+            self.assertEqual(len(self.session.store.tasks()), 1)
+            self.assertEqual(record['task']['state'], 'succeeded')
+            self.assertEqual([row['state'] for row in rows], ['succeeded', 'succeeded'])
+            self.assertIn('合成成果 compose', detail_text(rows[1], record))
+            requests.assert_not_called()
 
-    def test_actual_running_and_failed_steps_retained_and_retry_button_available(self):
-        self.prepare();a=self.app;started=threading.Event();release=threading.Event()
-        def call(*args):
-            started.set();release.wait(4);raise ValueError('合成失敗')
-        with patch.object(a.profiles,'workflow_call',side_effect=call):
-            a.workflow_consent.set(True);a.confirm_workflow()
+    def test_actual_running_and_failed_steps_are_retained(self):
+        approval = self.prepare()
+        started, release = threading.Event(), threading.Event()
+
+        def fail(*args):
+            started.set()
+            release.wait(8)
+            raise ValueError('合成失敗')
+
+        with patch.object(self.session.profiles, 'workflow_call', side_effect=fail):
+            self.call('workflow_confirm', **approval)
             try:
-                self.wait(started.is_set);a.refresh_lists()
-                view=a.workflow_steps_view
-                self.assertIn('處理中',view.table.item('s1','values')[3])
-                self.assertIn('等待執行',view.table.item('s2','values')[3])
-                view.table.selection_set('s2');view.table.focus('s2');view.selected()
-                a.change_theme('light');a.refresh_lists()
-                self.assertEqual(view.table.selection(),('s2',))
-                self.assertEqual(view.table.tag_configure('running')['foreground'],a.palette.ACCENT)
-            finally:release.set()
-            self.wait(lambda:a.workflows.snapshot(a.workflow_id)['task']['state']=='failed' and not a.engine.has_inflight())
-        a.refresh_lists()
-        self.assertIn('需要處理',view.table.item('s1','values')[3])
-        self.assertIn('前置未完成',view.table.item('s2','values')[3])
-        self.assertTrue(a.workflow_buttons['重試未完成步驟'].winfo_manager())
-        self.assertIn('0 / 2',view.summary.cget('text'))
-        window=a.show_workflow_step(view.rows['s1'],view.record)
-        self.assertIn(view.rows['s1']['observed']['error'],window.workflow_step_text.get('1.0','end'));window.destroy()
-
-    def test_result_window_uses_fixed_snapshot_and_opening_does_not_dispatch(self):
-        self.prepare();a=self.app
-        with patch.object(a.profiles,'workflow_call',side_effect=self.answer):
-            a.workflow_consent.set(True);a.confirm_workflow()
-            self.wait(lambda:a.workflows.snapshot(a.workflow_id)['task']['state']=='succeeded' and not a.engine.has_inflight())
-        a.refresh_lists();tid=a.workflow_record['task']['id']
-        with patch.object(a.profiles,'workflow_call',side_effect=AssertionError('no dispatch')):
-            w=a.show_workflow_result(tid);view=w.workflow_steps_view;self.root.update()
-            self.assertIn('2 / 2',view.summary.cget('text'))
-            self.assertIn('合成成果 compose',detail_text(view.rows['s2'],view.record))
-            self.assertEqual(view.rows['s2']['observed']['state'],'succeeded')
-            a.workflow_mode.set('chat');a.change_workflow_mode();a.change_theme('light');self.root.update()
-            self.assertEqual(view.table.tag_configure('succeeded')['foreground'],a.palette.SUCCESS)
-            w.destroy()
+                # The first task in a fresh process imports the graph runtime.
+                self.assertTrue(started.wait(30))
+                _, rows = self.snapshot()
+                self.assertEqual([row['state'] for row in rows], ['running', 'queued'])
+            finally:
+                release.set()
+            self.wait()
+        record, rows = self.snapshot()
+        self.assertEqual(record['task']['state'], 'failed')
+        self.assertEqual([row['state'] for row in rows], ['failed', 'blocked'])
+        self.assertTrue(rows[0]['observed']['error'])
+        self.assertIn(rows[0]['observed']['error'], detail_text(rows[0], record))
 
     def test_unknown_and_cancelled_are_not_misreported_and_details_do_not_truncate(self):
         binding={'profile_id':self.pid,'revision':1}
@@ -134,21 +119,7 @@ class WorkflowPresentationTests(unittest.TestCase):
         record={'id':'fixture','state':'approved','task':{'id':'task','state':'failed'},'steps':[
             {'id':'one','title':'保留原文','kind':'assistant','binding':binding,'instruction':long_text,'inputs':[]}],
             'steps_status':[]}
-        row=step_rows(record,self.app.workflow_target)[0]
+        row=step_rows(record,self.target)[0]
         self.assertEqual(row['state'],'unknown');self.assertIn(long_text,detail_text(row,record))
         record.update(task=None,state='cancelled')
-        self.assertEqual(step_rows(record,self.app.workflow_target)[0]['state'],'cancelled')
-
-    def test_small_workspace_keeps_input_approval_and_step_controls_reachable(self):
-        self.prepare();a=self.app
-        self.root.deiconify();self.root.geometry('1050x700')
-        for theme in ('dark','light'):
-            a.change_theme(theme);self.root.update()
-            for widget in (a.input,a.send_button,a.workflow_buttons['批准並試跑'],a.workflow_steps_view.detail_button):
-                self.assertTrue(widget.winfo_viewable(),str(widget))
-                self.assertGreater(widget.winfo_height(),4,str(widget))
-                self.assertLessEqual(widget.winfo_rooty()+widget.winfo_height(),self.root.winfo_rooty()+self.root.winfo_height(),str(widget))
-            self.assertEqual(a.workflow_steps_view.table.cget('height'),3)
-
-
-if __name__=='__main__':unittest.main()
+        self.assertEqual(step_rows(record,self.target)[0]['state'],'cancelled')

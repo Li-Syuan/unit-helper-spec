@@ -1,4 +1,4 @@
-"""Catalog contracts, service gating and Tk flows with non-demo field names."""
+"""Catalog contracts and service gating with non-demo field names."""
 import copy
 import tempfile
 import time

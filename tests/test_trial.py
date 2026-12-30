@@ -1,11 +1,9 @@
-"""Offline trial contract and real Tk checks. Never reads the developer's .env."""
-import gc
+"""Offline trial API and WebBridge contracts using synthetic keys."""
 import json
 from pathlib import Path
 import ssl
 import tempfile
 import time
-import tkinter as tk
 import unittest
 from unittest.mock import patch
 
@@ -14,7 +12,8 @@ from openai import OpenAI
 
 from desktop_app.gateways import GatewayError
 from desktop_app.trial import ENDPOINT, MODEL, GroqAssistant, TrialProfiles, read_key
-from desktop_app.ui import App
+from desktop_app.web_bridge import WebBridge
+from desktop_app.web_session import WebSession
 
 
 class TrialTests(unittest.TestCase):
@@ -72,6 +71,7 @@ class TrialTests(unittest.TestCase):
             self.assertNotIn('reasoning_format', request)
         self.assertNotIn('first', json.dumps(seen[1]))
 
+    @patch.dict('os.environ', {'SSLKEYLOGFILE': ''})  # No TLS key logging for this isolated fixture.
     def test_tls_and_retry_configuration(self):
         with patch('desktop_app.trial.read_key',return_value='synthetic'), patch('httpx.Client') as http, patch('openai.OpenAI') as sdk:
             GroqAssistant()
@@ -132,65 +132,68 @@ class TrialTests(unittest.TestCase):
             profiles.respond([{'role':'user','content':'hello'}],'chat',profiles.default_binding())
 
 
-class TrialTkTests(unittest.TestCase):
+class TrialWebTests(unittest.TestCase):
     def setUp(self):
-        self.temp=tempfile.TemporaryDirectory()
-        self.base=Path(self.temp.name)
-        self.base.joinpath('config.json').write_text('company-original',encoding='utf-8')
-        self.base.joinpath('assistants.json').write_text('company-original',encoding='utf-8')
-        self.root=tk.Tk(); self.root.withdraw()
-        self.key_patch=patch('desktop_app.trial.read_key',return_value='synthetic-key')
-        self.key_patch.start()
-        self.network=patch('desktop_app.trial.GroqAssistant.respond',return_value='測試替身回答')
-        self.respond=self.network.start()
-        self.app=App(self.root,directory=self.base,groq_trial=True)
-        self.root.deiconify();self.root.geometry('1050x700');self.root.update()
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.base = Path(temp.name)
+        for name in ('config.json', 'assistants.json'):
+            (self.base / name).write_text('company-original', encoding='utf-8')
+        client = patch('desktop_app.trial.GroqAssistant')
+        self.client = client.start()
+        self.addCleanup(client.stop)
+        key = patch('desktop_app.trial.read_key', return_value='synthetic')
+        key.start()
+        self.addCleanup(key.stop)
+        self.respond = self.client.return_value.respond
+        self.respond.return_value = '測試替身回答'
+        self.session = WebSession(directory=self.base, groq_trial=True, start_scheduler=False)
+        self.addCleanup(self.session.close)
+        self.bridge = WebBridge(self.session)
 
-    def tearDown(self):
-        self.app.close(force=True);self.app=None;self.root=None
-        self.network.stop();self.key_patch.stop();gc.collect();self.temp.cleanup()
+    def call(self, name, **params):
+        result = self.bridge.call(name, params)
+        self.assertTrue(result['ok'], result)
+        return result['data']
 
-    def wait_for(self,predicate):
-        until=time.monotonic()+8
-        while time.monotonic()<until:
-            self.root.update()
-            if predicate(): return
-            time.sleep(.02)
-        self.fail('Trial operation timed out')
+    def wait_for_task(self, tid):
+        until = time.monotonic() + 8
+        while self.session.engine.has_inflight() and time.monotonic() < until:
+            time.sleep(.01)
+        task = self.session.store.task(tid)
+        self.assertEqual(task['state'], 'succeeded', task)
+        self.assertIn('測試替身回答', str(task))
+        self.assertEqual(self.respond.call_count, 1)
 
     def test_workspace_and_settings_isolated_without_network_on_start(self):
-        a=self.app
-        self.assertEqual(a.directory,self.base/'groq-trial')
-        self.assertIn('Groq',self.root.title())
-        self.assertIn('Groq',a.mode_label['text'])
-        self.assertIn('外部',a.page_hint_content('settings'))
-        self.assertEqual(a.store.conversation(a.conversation)['binding']['profile_id'],'groq-trial')
-        self.assertFalse(hasattr(a,'endpoint_var'))
-        self.respond.assert_not_called()
-        self.assertEqual((self.base/'config.json').read_text(),'company-original')
-        self.assertEqual((self.base/'assistants.json').read_text(),'company-original')
-        for mode in ('light','dark'):
-            a.change_theme(mode);self.root.update()
-            self.assertTrue(a.send_button.winfo_viewable())
-        with self.assertRaises(GatewayError): a.apply_settings()
+        state = self.call('state')
+        self.assertEqual(self.session.directory, self.base / 'groq-trial')
+        self.assertIn('Groq 外部', state['mode'])
+        self.assertTrue(state['settings']['trial'])
+        self.assertEqual(state['settings']['endpoint'], '')
+        self.assertEqual(state['conversation']['binding']['profile_id'], 'groq-trial')
+        self.assertFalse(self.bridge.call('connection_save', {'endpoint':'https://synthetic.invalid'})['ok'])
+        self.client.assert_not_called()
+        for name in ('config.json', 'assistants.json'):
+            self.assertEqual((self.base / name).read_text('utf-8'), 'company-original')
 
     def test_plan_approval_and_single_dispatch(self):
-        a=self.app
-        a.input.insert('1.0','請整理這筆虛構文字')
-        a.plan_mode.set(True);a.send_chat()
-        self.assertEqual(a.store.tasks(),[]);self.respond.assert_not_called()
-        plan=a.store.plans()[0]
-        tid=a.engine.confirm_plan(plan['id'],plan['revision'],'trial-test')
-        self.wait_for(lambda:a.store.task(tid)['state']=='succeeded')
-        self.assertEqual(self.respond.call_count,1)
-        self.assertIn('測試替身回答',str(a.store.task(tid)))
-        self.assertEqual(a.engine.confirm_plan(plan['id'],plan['revision'],'trial-test'),tid)
-        self.assertEqual(self.respond.call_count,1)
+        cid = self.call('new_chat')
+        result = self.call('send', cid=cid, text='請整理這筆虛構文字', planned=True, seq=1, request_id='trial-plan')
+        plan = self.call('plan_preview', plan_id=result['plan_id'])
+        self.assertEqual(self.session.store.tasks(), [])
+        self.client.assert_not_called()
+        approval = dict(plan_id=plan['id'], revision=plan['revision'], request_id='trial-test')
+        tid = self.call('plan_confirm', **approval)
+        self.wait_for_task(tid)
+        self.assertEqual(self.call('plan_confirm', **approval), tid)
+        self.assertEqual(len(self.session.store.tasks()), 1)
+        self.assertEqual(self.respond.call_count, 1)
 
-    def test_enter_sends_and_work_card_does_not(self):
-        a=self.app
-        a.quick_work('summarize');self.respond.assert_not_called()
-        a.input.delete('1.0','end');a.input.insert('1.0','虛構：已完成報告，明天檢查資料。')
-        a.input.focus_force();self.root.update();a.input.event_generate('<Return>')
-        self.wait_for(lambda:bool(a.store.tasks()) and a.store.tasks()[0]['state']=='succeeded')
-        self.assertEqual(self.respond.call_count,1)
+    def test_draft_is_local_until_explicit_send(self):
+        cid = self.call('new_chat')
+        request = dict(cid=cid, text='虛構：已完成報告，明天檢查資料。', purpose='summarize')
+        self.call('save_draft', seq=1, **request)
+        self.client.assert_not_called()
+        tid = self.call('send', seq=2, request_id='trial-draft', **request)['task_id']
+        self.wait_for_task(tid)

@@ -19,7 +19,7 @@ goto failed
 
 :failed
 echo Unable to start QA agent. See the error above.
-echo If WebView2 is unavailable, use start-tk.bat for the backup interface.
+echo Check Microsoft Edge WebView2 Runtime and .NET Framework.
 echo For diagnostics, run: .venv\Scripts\python.exe -m desktop_app
 if /i "%~1"=="--check" exit /b 1
 pause

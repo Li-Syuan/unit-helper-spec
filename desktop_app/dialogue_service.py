@@ -30,6 +30,26 @@ class DialogueService:
     def __init__(self,store,provider=None):
         self.store=store;self.provider=provider or DemoDialogueProvider();self.lock=threading.RLock();self.previews={}
         self._condition=threading.Condition(self.lock);self._pending={};self._closed=False;self.delete_previews={}
+        self._workspace_pending={}
+
+    def planning_pending(self,tid):
+        # A Future becomes done before its callbacks can acquire our locks.
+        # The set tracks all workers. Its mere presence is not a busy flag.
+        with self.lock:
+            return any(not f.done() for f in self._workspace_pending.get(tid,()))
+
+    def watch_planning(self,tid,future):
+        """Keep each source protected until its last actual planner finishes."""
+        if not tid or not future:return
+        with self.lock:
+            if future.done():return
+            pending=self._workspace_pending.setdefault(tid,set())
+            pending.add(future)
+            def done(completed):
+                with self.lock:
+                    pending.discard(completed)
+                    if not pending:self._workspace_pending.pop(tid,None)
+            future.add_done_callback(done)
 
     def _ensure_open(self):
         if self._closed:raise ValueError('程式正在關閉，未送出對話。')
@@ -327,7 +347,7 @@ class DialogueService:
             row=db.execute('SELECT * FROM '+table+' WHERE id=?',(item_id,)).fetchone()
             if row is None:raise ValueError('選定資料已刪除，請重新選擇。')
             row=dict(row);tid=item_id if kind=='threads' else row['thread_id']
-            if tid in self._pending or tid in getattr(self,'workspace_pending',set()):raise ValueError('選定對話仍有請求處理中，整批未刪除。')
+            if tid in self._pending or self.planning_pending(tid):raise ValueError('選定對話仍有請求處理中，整批未刪除。')
             tables.setdefault(table,[]).append(row)
             if kind=='threads':
                 for child in ('messages','turns','task_drafts','requests','thread_views','continuation_requests','dialogue_routes','workspace_views'):

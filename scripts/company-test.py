@@ -42,7 +42,11 @@ def main(argv=None):
                         else ('full_regression', ['scripts/verify.py','development']))
     if args.mode in ('local','ui'):
         commands.append(('webview_synthetic', ['scripts/web-smoke.py','--workspace-only']))
-        commands.append(('demo_login_lifecycle', ['scripts/login-smoke.py']))
+        commands.append(('webview_office', ['scripts/web-smoke.py','--office-only']))
+        commands.append(('webview_deep', ['scripts/web-smoke.py','--deep-only']))
+        commands.append(('webview_login', ['scripts/company-smoke.py','--login']))
+        commands.append(('webview_partial', ['scripts/company-smoke.py','--slow-start','--partial']))
+        commands.append(('webview_progress', ['scripts/company-smoke.py','--staged']))
     for name, arguments in commands:
         print('Running '+name+'; company services NOT tested.', flush=True)
         with tempfile.TemporaryDirectory(prefix='qa-local-acceptance-') as directory:

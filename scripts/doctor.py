@@ -41,7 +41,7 @@ def locked_packages(path):
 def inspect_environment(project=PROJECT, config_path=None, data_path=None, environ=None):
     environ = os.environ if environ is None else environ
     checks = []
-    runtime_details = {"tk_patch": None, "packages": {}}
+    runtime_details = {"packages": {}}
     def check(name, code, operation):
         try:
             passed = operation()
@@ -52,17 +52,6 @@ def inspect_environment(project=PROJECT, config_path=None, data_path=None, envir
     check("python", "python_version_mismatch", lambda: sys.version_info[:3] == (3, 10, 4))
     check("architecture", "requires_x64", lambda: struct.calcsize("P") * 8 == 64)
     check("platform", "requires_windows", lambda: sys.platform == "win32")
-    def tk_available():
-        import tkinter
-        root = tkinter.Tk()
-        try:
-            root.withdraw()
-            patch = str(root.tk.call("info", "patchlevel"))
-            runtime_details["tk_patch"] = patch if re.fullmatch(r"[0-9.]+", patch) else None
-            return bool(runtime_details["tk_patch"])
-        finally:
-            root.destroy()
-    check("tk", "tk_unavailable", tk_available)
     from desktop_app.web_environment import runtime_available
     check('webview2','webview2_or_dotnet_missing',runtime_available)
     def dependencies():
@@ -183,14 +172,15 @@ def main(argv=None):
             print("report_write_failed", file=sys.stderr)
             return 2
     if args.human:
-        labels = {"python":"Python 3.10.4", "architecture":"64 位元架構", "platform":"Windows 平台", "tk":"Tk 視窗元件",'webview2':'WebView2 與 .NET Framework',
+        labels = {"python":"Python 3.10.4", "architecture":"64 位元架構", "platform":"Windows 平台", "webview2":"WebView2 與 .NET Framework",
                   "dependencies":"套件與鎖檔", "configuration":"設定格式", "credential_presence":"必要環境變數",
                   "assistant_profiles":"助理清單", "profile_credential":"助理金鑰", "assistant_mapping":"組織請求格式",
                   "ca_bundle":"CA 憑證", "data_directory":"資料目錄", "company_chatbot":"AI 助理", "company_identity":"AD 與名單",
                   "company_queries":"Oracle 查詢", "excel":"Excel 貼上"}
         statuses = {"passed":"通過", "failed":"需修正", "not_tested":"尚未實測", "not_applicable":"無需檢查"}
         remedies = {"python_version_mismatch":"使用 Python 恰好 3.10.4 重建環境。", "requires_x64":"使用 64 位元 Python。",
-                    "requires_windows":"請在 Windows 執行。", "tk_unavailable":"確認完整 Python 安裝包含 Tcl/Tk 且可開啟視窗。",
+                    "requires_windows":"請在 Windows 執行。",
+                    "webview2_or_dotnet_missing":"請確認已安裝 WebView2 Runtime 與 .NET Framework 4.6.2 以上版本。",
                     "packages_differ_from_lock":"依 requirements.lock 重建乾淨環境。",
                     "configuration_invalid":"檢查設定檔存在、欄位格式及服務端點；參照 config.example.json。",
                     "required_environment_missing_or_invalid":"設定組織要求的金鑰與標頭環境變數；標頭不可含換行。",

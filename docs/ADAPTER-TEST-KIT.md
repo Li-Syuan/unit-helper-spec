@@ -2,7 +2,7 @@
 
 ## 三種證據分開
 
-- `tests/`：沒有真實正式服務；SDK 契約為 mock_passed，本機 SQLite／Tk 為 local_real_passed。
+- `tests/`：沒有真實正式服務；SDK 契約為 mock_passed，本機 SQLite 與 WebView2 請參照最新驗證紀錄。
 - `company_local/`：組織建立的本地測試與設定，預設忽略，不把內部資料推到 Git。
 - 組織實測報告：只有明確執行組織測試 hook 且檢查成功，該項才為 company_real_passed。runner 本身不能證明 hook 寫得正確，需組織審查其斷言與人工比對證據。
 

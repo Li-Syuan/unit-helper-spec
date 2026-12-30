@@ -204,6 +204,40 @@ class AssistantsGatewayTests(unittest.TestCase):
         self.assertEqual(state['state'], 'cancelled')
         self.assertFalse(state['recoverable'])
 
+    def test_resume_requires_original_receipt_and_expired_run_never_posts(self):
+        self.mock.statuses = ['in_progress', 'completed']
+        def interrupt(req):
+            if req.method == 'GET':
+                raise httpx.ReadTimeout('synthetic interruption', request=req)
+            return self.mock.handle(req)
+        with self.assertRaises(GatewayError):
+            self.gateway(interrupt).respond(self.messages, context=self.ctx)
+        gateway = self.gateway()
+        status = gateway.inspect_request(context=dict(self.ctx, pin_receipt=True))
+        context = dict(self.ctx, resume=True, checked_receipt=status['checked_receipt'], recovery_read_only=True)
+        before = len(self.mock.requests)
+        for changed in (dict(context, checked_receipt='changed'), dict(context, request_id='missing')):
+            with self.assertRaisesRegex(GatewayError, '收據'):
+                gateway.respond(self.messages, context=changed)
+        self.assertEqual(len(self.mock.requests), before)
+        for state in ('requires_action', 'in_progress'):
+            self.mock.statuses = [state]
+            with self.assertRaisesRegex(GatewayError, 'AGENT_TIME_LIMIT'):
+                gateway.respond(self.messages, context=context)
+        self.mock.statuses = ['completed']
+        until = len(self.mock.requests) + 1
+        with self.assertRaisesRegex(GatewayError, '停止'):
+            gateway.respond(self.messages, context=dict(context, cancelled=lambda:len(self.mock.requests)>=until))
+        self.assertEqual(gateway.respond(self.messages, context=context), self.mock.reply)
+        self.assertTrue(all(method=='GET' for method,_,_ in self.mock.requests[before:]))
+        self.assertEqual(len(self.mock.runs), 1)
+
+    def test_expired_during_preflight_never_starts_new_thread(self):
+        with self.assertRaisesRegex(GatewayError, 'AGENT_TIME_LIMIT'):
+            self.gateway().respond(self.messages, context=dict(
+                self.ctx, request_deadline_seconds=1, request_deadline_at=1))
+        self.assertFalse(self.mock.requests)
+
     def test_authentication_blank_malformed_and_failed(self):
         self.mock.fail_status = 401
         with self.assertRaisesRegex(GatewayError, '認證失敗'):

@@ -1,9 +1,15 @@
 """Failure coverage for the fixed offline launcher check."""
 import importlib.util
+import io
+import runpy
+import sys
 import tempfile
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
+
+from desktop_app import __main__ as entrypoint
 
 SCRIPT = Path(__file__).resolve().parents[1] / 'scripts/check-launch.py'
 spec = importlib.util.spec_from_file_location('qa_launch_check', SCRIPT)
@@ -35,32 +41,63 @@ class LaunchCheckTests(unittest.TestCase):
             with self.assertRaisesRegex(launch.LaunchCheckError, 'PYTHON_X64_REQUIRED'):
                 launch.check_environment(self.project)
 
-    def test_missing_asset_fails_before_tk(self):
+    def test_base_python_check_has_no_gui_dependency(self):
+        with patch.dict(sys.modules, {'tkinter':None, '_tkinter':None}), redirect_stdout(io.StringIO()):
+            runpy.run_path(str(SCRIPT.with_name('check-python.py')))
+            with patch.object(sys, 'version_info', (3,10,5)), self.assertRaises(SystemExit):
+                runpy.run_path(str(SCRIPT.with_name('check-python.py')))
+
+    def test_missing_asset_fails_before_webview(self):
         (self.project / 'desktop_app/assets/qa-agent.png').unlink()
         with patch.object(launch.importlib, 'import_module') as importer:
             with self.assertRaisesRegex(launch.LaunchCheckError, 'REQUIRED_PROJECT_FILE_MISSING'):
-                launch.check_environment(self.project)
+                launch.check_environment(self.project, check_web=True)
             importer.assert_not_called()
 
-    def test_tk_and_sdk_failures_are_clear_and_cleanup_root(self):
+    def test_webview_packages_and_runtime_fail_closed_without_creating_windows(self):
         with patch.object(launch.importlib, 'import_module', side_effect=ImportError('private details')):
-            with self.assertRaisesRegex(launch.LaunchCheckError, '^TCL_TK_UNAVAILABLE$'):
-                launch.check_environment(self.project)
-        tk_module = Mock()
-        with patch.object(launch.importlib, 'import_module', side_effect=[tk_module, ImportError('secret')]):
+            with self.assertRaisesRegex(launch.LaunchCheckError, '^WEB_PACKAGES_MISSING_USE_OFFLINE_INSTALLER$'):
+                launch.check_environment(self.project, check_web=True)
+        original_path = list(sys.path)
+        with patch('desktop_app.web_environment.runtime_available', return_value=False) as runtime, \
+                patch.object(launch.importlib, 'import_module') as importer:
+            with self.assertRaisesRegex(launch.LaunchCheckError, '^WEBVIEW2_OR_DOTNET_MISSING$'):
+                launch.check_environment(self.project, check_web=True)
+            runtime.return_value = True
+            launch.check_environment(self.project, check_web=True)
+            self.assertEqual(importer.mock_calls, [
+                call('webview'), call('markdown_it'), call('bleach'), call('dotenv')
+            ] * 2)
+        self.assertEqual(sys.path, original_path)
+
+    def test_sdk_failures_are_clear(self):
+        with patch.object(launch.importlib, 'import_module', side_effect=ImportError('secret')):
             with self.assertRaisesRegex(launch.LaunchCheckError, '^OPENAI_SDK_UNAVAILABLE$'):
                 launch.check_environment(self.project, check_sdk=True)
-        tk_module.Tk.return_value.destroy.assert_called_once()
-        with patch.object(launch.importlib, 'import_module', side_effect=[Mock(), Mock(), ImportError('private path')]):
+        with patch.object(launch.importlib, 'import_module', side_effect=[Mock(), ImportError('private path')]):
             with self.assertRaisesRegex(launch.LaunchCheckError, '^LANGGRAPH_MISSING_USE_OFFLINE_INSTALLER$'):
                 launch.check_environment(self.project, check_sdk=True)
 
-    def test_sdk_check_optional_for_relocated_shortcut_fixture(self):
-        tk_module = Mock()
-        with patch.object(launch.importlib, 'import_module', return_value=tk_module) as importer:
+    def test_relocated_shortcut_fixture_needs_no_ui_or_sdk_imports(self):
+        with patch.object(launch.importlib, 'import_module') as importer:
             launch.check_environment(self.project)
-            importer.assert_called_once_with('tkinter')
-        tk_module.Tk.return_value.destroy.assert_called_once()
+            importer.assert_not_called()
+
+    def test_entrypoint_web_only_and_preview_never_starts_workspace(self):
+        web, login = Mock(), Mock()
+        with patch.dict(sys.modules, {'desktop_app.web_app': web, 'desktop_app.web_login': login}):
+            for args in ([], ['--ui', 'web']):
+                with patch.object(sys, 'argv', ['desktop_app', *args]):
+                    entrypoint.main()
+            with patch.object(sys, 'argv', ['desktop_app', '--login-preview']):
+                entrypoint.main()
+            for args in (['--ui', 'tk'], ['--agent-demo', '--login-preview'], ['--demo-login', '--login-preview']):
+                with patch.object(sys, 'argv', ['desktop_app', *args]), redirect_stderr(io.StringIO()):
+                    with self.assertRaises(SystemExit) as error:
+                        entrypoint.main()
+                    self.assertEqual(error.exception.code, 2)
+        self.assertEqual(web.launch.call_args_list, [call(None, groq_trial=False)] * 2)
+        login.preview.assert_called_once_with()
 
 
 if __name__ == '__main__':

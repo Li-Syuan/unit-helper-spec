@@ -260,7 +260,10 @@ def execute_line(w, line, input_stream, output):
         try:emit(w.call('activation_save',assistant_id=argument,api_key=key,endpoint=endpoint,confirm_endpoint_change=changed),output)
         finally:key=None
     elif command=='/activation-run':
-        if confirm({'profile_id':argument,'requests':8},'傳送最多八次合成測試？搜尋另行核准及測試。',input_stream,output):emit(w.call('activation_run',profile_id=argument,consent=True),output)
+        profile=next((p for p in w.call('activation_status')['chat_profiles'] if p['id']==argument),None)
+        if not profile:raise ValueError('找不到可檢查的助理，請先查看設定。')
+        if confirm({'profile_id':argument,'revision':profile['revision'],'requests':8},'傳送最多八次合成測試？搜尋另行核准及測試。',input_stream,output):
+            emit(w.call('activation_run',profile_id=argument,revision=profile['revision'],consent=True),output)
     elif command=='/use-skill':
         if argument!='none':w.call('skill_get',id=argument)
         w.skill=None if argument=='none' else argument;emit({'skill_id':w.skill,'dispatched':False},output)

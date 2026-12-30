@@ -1,3 +1,11 @@
+# 達哥 Assistant API 三欄接線
+
+2026-12-29 核對使用者手冊第 41 版及 Assistant API 第 68 版。請在設定助理輸入公司的完整 Assistants API 位址。標準達哥部署通常為 `https://公司主機/api/assts/v1`。只貼主機可選擇「補上達哥 API 路徑」，操作不產生網路請求。客製路徑不會自動重寫，也不會向其他主機嘗試金鑰。此設定同時適用一般對話及深度工作。
+
+採 SDK 的 Bearer 驗證，Assistant ID 放在建立 run 的 assistant_id，保留助理既有指示並附加當次指示。工具只允許已核准搜尋，透過同一根路徑的 pluginapi 傳入 tid、aid、pid 與已驗證參數，由原 run 提交相符的 tool_call_id。回傳按 run_id 過濾。金鑰不寫進工作與診斷。沒有開放模型自由提供 URL、額外標頭或 CUSTOMIZED_PARAMS。
+
+若公司部署啟用 A2A、KM 或其他內部工具，請確認伺服端權限、收據、來源與費用。平台本身支援的功能與這個桌面工具接入的範圍不同。此版本接收文字。GAISF 的模型路由、需登入 Cookie 的檔案上傳、管理端及 MCP 另有接線要求，不以助理金鑰嘗試其他介面。
+
 本次重新全文讀取官方2719802第68版，以及目前插件2720034／DSE2719790。要求、實作證據、舊頁失效與示範安全差異見 [DVC核對](DVC-REVIEW.md)。目前來源：[插件](https://dvcaiplatform.atlassian.net/wiki/spaces/DW/pages/2720034)、[DSE](https://dvcaiplatform.atlassian.net/wiki/spaces/DW/pages/2719790)；下方舊站任務管理只作歷史參考，本次無遠端任務接線或循環能力宣稱。
 
 # 0.20.0 官方契約與核准搜尋接線
@@ -91,10 +99,10 @@ metadata／核准不執行工具，也不等於多助理能力驗收。核准tok
 - Oracle 仍由核准查詢工具處理，結果經選列／預覽後才交助理。一般查詢排程不自動呼叫助理；新協作排程須經成功試跑與持續傳送授權。
 - 升級至 schema 5（由 schema 1／2／3／4）之前產生 SQLite backup API 備份；舊對話 binding 為 NULL，保留只讀。不要猜舊訊息的助理歸屬。需回復時關閉新程式，由維護者使用備份與舊版配套恢復，不直接降低 user_version。
 
-基準命令：
+在原始碼專案執行下列離線測試。公司包不含開發測試。
 
 ~~~powershell
-.\.venv\Scripts\python.exe -m unittest tests.test_profiles tests.test_assistant_ui tests.test_experience tests.test_keyboard -v
+.\.venv\Scripts\python.exe -m unittest tests.test_profiles tests.test_activation_inputs tests.test_experience tests.test_web -v
 .\.venv\Scripts\python.exe scripts/verify.py development
 ~~~
 

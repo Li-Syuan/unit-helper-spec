@@ -1,5 +1,5 @@
 """Personal todos and revision-fenced local drafts; never dispatch provider work."""
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 import hashlib
 import json
 import uuid
@@ -7,6 +7,14 @@ import uuid
 
 def now():
     return datetime.now(timezone.utc).isoformat()
+
+
+def taipei_today(now=None):
+    """Use Taipei's calendar date even when Windows uses another time zone."""
+    current = datetime.now(timezone.utc) if now is None else now
+    if current.tzinfo is None:
+        raise ValueError('待辦時鐘必須包含時區。')
+    return current.astimezone(timezone(timedelta(hours=8))).date()
 
 
 def initialize_work_schema(db):
@@ -40,27 +48,41 @@ def validate_todo(title, description, due_date, state):
 
 class LocalWorkStore:
     def create_todo(self, title, description='', due_date=None, source_conversation_id=None, request_id=None):
+        with self.connection() as db:
+            db.execute('BEGIN IMMEDIATE')
+            return self._insert_todo(db, title, description, due_date, source_conversation_id, request_id)[0]
+
+    def create_office_todos(self, entries):
+        """Commit the entire checked set, or leave all items unchanged."""
+        with self.connection() as db:
+            db.execute('BEGIN IMMEDIATE')
+            count = sum(self._insert_todo(db, title, body, due, None, request)[1]
+                        for title, body, due, request in entries)
+        return dict(created=count, existing=len(entries) - count)
+
+    @staticmethod
+    def _insert_todo(db, title, description, due_date, source_conversation_id, request_id):
         title, description, due_date, state = validate_todo(title, description, due_date, 'todo')
         if request_id is not None and (not isinstance(request_id, str) or not request_id):
             raise ValueError('待辦保存識別不正確。')
         digest = hashlib.sha256(json.dumps([title, description, due_date, source_conversation_id],
                                            ensure_ascii=False).encode()).hexdigest()
+        if request_id:
+            existing = db.execute('SELECT * FROM todos WHERE request_id=?', (request_id,)).fetchone()
+            if existing:
+                if existing['request_hash'] != digest:
+                    if request_id.startswith('office:'):
+                        raise ValueError('本期已有這筆待辦。請到「待辦」修改原項目，本次整批未新增。')
+                    raise ValueError('待辦內容已變更，請重新開啟新增視窗。')
+                return dict(existing), False
+        if source_conversation_id is not None and not db.execute(
+                'SELECT 1 FROM conversations WHERE id=?', (source_conversation_id,)).fetchone():
+            raise ValueError('來源對話已刪除，請取消並重新新增待辦。')
         tid, created = uuid.uuid4().hex, now()
-        with self.connection() as db:
-            db.execute('BEGIN IMMEDIATE')
-            if request_id:
-                existing = db.execute('SELECT * FROM todos WHERE request_id=?', (request_id,)).fetchone()
-                if existing:
-                    if existing['request_hash'] != digest:
-                        raise ValueError('待辦內容已變更，請重新開啟新增視窗。')
-                    return dict(existing)
-            if source_conversation_id is not None and not db.execute(
-                    'SELECT 1 FROM conversations WHERE id=?', (source_conversation_id,)).fetchone():
-                raise ValueError('來源對話已刪除，請取消並重新新增待辦。')
-            db.execute('INSERT INTO todos VALUES(?,?,?,?,?,?,?,?,?,?,?)',
-                       (tid, title, description, state, due_date, source_conversation_id,
-                        created, created, None, request_id, digest))
-        return self.todo(tid)
+        db.execute('INSERT INTO todos VALUES(?,?,?,?,?,?,?,?,?,?,?)',
+                   (tid, title, description, state, due_date, source_conversation_id,
+                    created, created, None, request_id, digest))
+        return dict(db.execute('SELECT * FROM todos WHERE id=?', (tid,)).fetchone()), True
 
     def todo(self, tid):
         with self.connection() as db:

@@ -169,7 +169,7 @@
 | 模糊需求的一次明確發送 | [workspace_turns.py](../desktop_app/workspace_turns.py) 的 `choose` 與既有對話送出路徑 | 只有必要時才改服務；Web 與 CLI 契約保持一致。 |
 | 批准、恢復與排程 | [agent_jobs.py](../desktop_app/agent_jobs.py)、[workflows.py](../desktop_app/workflows.py) | 預設不改；若 UI 需要新能力，先指出現有介面缺口與最小修改。 |
 
-每完成一段就驗證相關旅程。不要一口氣重寫 `app.js`、資料庫或達哥連接器。使用既有 Python 3.10.4、WebView、Tk 備用及 69 wheels，不新增套件、資料庫 schema 或背景模型請求。
+每完成一段就驗證相關旅程。不要一口氣重寫 `app.js`、資料庫或達哥連接器。使用既有 Python 3.10.4、WebView2 及 69 wheels，不新增套件、資料庫 schema 或背景模型請求。
 
 ### 第三段，保留會影響使用者的狀態
 

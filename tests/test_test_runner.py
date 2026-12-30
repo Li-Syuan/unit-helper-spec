@@ -3,7 +3,9 @@ from contextlib import contextmanager, redirect_stdout, redirect_stderr
 import io
 import json
 from pathlib import Path
+import subprocess
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 import webview  # Resolve application resources before synthetic runner roots are installed.
@@ -27,6 +29,35 @@ def case(name='test_ok', body=lambda self: None):
 
 
 class RunnerTests(unittest.TestCase):
+    def test_parallel_preflight_keeps_order_lock_and_failure_evidence(self):
+        commands = [['scripts/doctor.py'], ['-m', 'pip', 'check'], ['-m', 'pip', 'freeze', '--all']]
+        with tempfile.TemporaryDirectory() as directory, patch.object(runner, 'ROOT', Path(directory)), \
+                redirect_stdout(io.StringIO()):
+            (Path(directory) / 'requirements.lock').write_text('a==1\nb==2\n', encoding='ascii')
+            for mode in ('pass', 'timeout', 'failure', 'mismatch', 'launch_error'):
+                barrier = threading.Barrier(3, timeout=5)
+
+                def probe(command, **kwargs):
+                    self.assertEqual(kwargs['timeout'], 120)
+                    barrier.wait()  # All three must start before the first can finish.
+                    args = command[1:]
+                    if args == commands[0] and mode == 'launch_error':
+                        raise OSError('synthetic')
+                    if args == commands[1] and mode == 'timeout':
+                        raise subprocess.TimeoutExpired(command, 120)
+                    code = 1 if args == commands[1] and mode == 'failure' else 0
+                    output = 'a==1\n' if mode == 'mismatch' else 'b==2\na==1\n'
+                    return subprocess.CompletedProcess(command, code, output if args == commands[2] else 'probe', '')
+
+                with self.subTest(mode=mode), patch.object(runner.subprocess, 'run', side_effect=probe) as run:
+                    rows, passed = runner.environment_checks()
+                    self.assertEqual(run.call_count, 3)
+                    self.assertEqual([record['command'][1:] for record in rows], commands)
+                    self.assertEqual(passed, mode == 'pass')
+                    self.assertEqual(rows[-1]['matches_lock'], mode != 'mismatch')
+                    self.assertEqual(rows[0]['exit_code'], 2 if mode == 'launch_error' else 0)
+                    self.assertEqual(rows[1]['exit_code'], {'timeout': 2, 'failure': 1}.get(mode, 0))
+
     def test_selection_is_explicit_nonempty_and_deduplicated(self):
         cases = [case('test_a'), case('test_b')]
         groups = {'tests.test_fixture.ContractTests': 'quick'}
@@ -81,8 +112,8 @@ class RunnerTests(unittest.TestCase):
 
     def test_quick_blocks_unexpected_gui_and_socket(self):
         def gui(self):
-            import tkinter
-            tkinter.Tk()
+            import webview
+            webview.start()
         def network(self):
             import socket
             with socket.socket() as connection: connection.connect(('127.0.0.1', 9))

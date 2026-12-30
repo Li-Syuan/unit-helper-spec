@@ -4,7 +4,7 @@ $Project=Split-Path -Parent $PSScriptRoot
 Set-Location -LiteralPath $Project
 $PythonPath=(Resolve-Path -LiteralPath $PythonExe).Path
 & $PythonPath scripts/check-python.py
-if ($LASTEXITCODE -ne 0) { throw 'Requires Windows x64 Python exactly 3.10.4 with Tcl/Tk.' }
+if ($LASTEXITCODE -ne 0) { throw 'Requires Windows x64 Python exactly 3.10.4.' }
 if ($Environment -notmatch '^\.venv(?:-[a-zA-Z0-9]+)?$') { throw 'Environment must be .venv or .venv-name inside this project.' }
 $EnvPath=Join-Path $Project $Environment
 if (Test-Path -LiteralPath $EnvPath) { throw 'Environment already exists. Choose a new environment name; existing environments are not overwritten.' }

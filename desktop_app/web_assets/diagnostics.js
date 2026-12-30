@@ -30,6 +30,14 @@ function requestNote(root,request){
  for(const [label,value]of [['錯誤代碼',request.code],['階段',request.stage],['HTTP 狀態',request.http_status],['錯誤編號',request.incident]])if(value)evidence.append(e('p','',label+'：'+String(value)));
  note.append(evidence);root.append(note);
 }
+async function startChat(profileId,revision,origin){
+ const info=await U.call('activation_status');
+ const profile=info.chat_profiles.find(p=>p.id===profileId&&p.revision===revision);
+ if(!origin.isConnected||document.body.inert||origin.closest('dialog:not([open])'))return;
+ if(!profile||profile.chat_status!=='passed')throw Error('目前的助理設定已變更或聊天檢查未通過，請重新查看設定助理。');
+ U.closeModal();U.navigate('dialogue');
+ document.dispatchEvent(new CustomEvent('qa-dialogue-activate',{detail:{assistant_id:profile.assistant_id}}));
+}
 function mount(root,target,options={}){
  for(const item of mounted)if(!item.root.isConnected)mounted.delete(item);
  root.classList.add('connection-diagnostics');root.dataset.diagnosticTarget=target.thread_id?'thread':'profile';
@@ -78,7 +86,7 @@ function mount(root,target,options={}){
   if(!data.rows?.length)content.append(e('p','notice','沒有可用診斷紀錄。請保留原對話，先核對目前設定。'));
   if(options.allowChat!==false&&data.rows?.some(row=>row.check==='chat'&&row.status==='passed')){
    const start=button('開始聊天',async()=>{
-    try{const info=await U.call('activation_status'),profile=info.chat_profiles.find(p=>p.id===data.profile_id);if(!profile)throw Error('目前助理設定已不存在，請重新整理。');U.closeModal();U.navigate('dialogue');document.dispatchEvent(new CustomEvent('qa-dialogue-activate',{detail:{assistant_id:profile.assistant_id}}));}
+    try{await startChat(data.profile_id,data.revision,start);}
     catch(error){message(alert,error.message,true);}
    },'chat','button primary');start.disabled=!!data.busy;content.append(start,e('p','muted','聊天通過即可開始；其他項目未通過不代表聊天不可用。'));
   }
@@ -132,5 +140,5 @@ async function open(target){
 document.addEventListener('qa-diagnostics-refresh',event=>{
  for(const state of mounted){if(!state.root.isConnected){mounted.delete(state);continue;}if(!event.detail?.profile_id||state.data?.profile_id===event.detail.profile_id||state.target.profile_id===event.detail.profile_id)state.refresh();}
 });
-window.qaDiagnosticsUI={mount,open};
+window.qaDiagnosticsUI={mount,open,startChat};
 })();

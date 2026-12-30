@@ -24,7 +24,7 @@ class AssistantsMock:
 
     def dispatch(self, method, path, body=None, query=None):
         body, query = body or {}, query or {}
-        path = path.removeprefix('/v1').rstrip('/')
+        path = path.removeprefix('/api/assts').removeprefix('/v1').rstrip('/')
         with self.lock:
             self.requests.append((method, path, body))
             if self.fail_status:

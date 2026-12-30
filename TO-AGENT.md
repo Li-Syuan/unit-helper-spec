@@ -70,7 +70,7 @@ GitHub Code ZIP也含 `.github` 與開發Skills；它不要求GitHub Actions或�
 .venv\Scripts\python.exe scripts\doctor.py
 ```
 
-沒有環境才在新目錄使用核准的 **Windows x64 Python 3.10.4 完整版**（包含 Tk；下面路徑需換成現場路徑）：
+沒有環境才在新目錄使用核准的 **Windows x64 Python 3.10.4 完整版**（包含 venv 和 pip，下方請換成現場路徑）：
 
 ```bat
 install-offline.bat "C:\approved\Python3104\python.exe"

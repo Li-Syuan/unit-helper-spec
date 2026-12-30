@@ -1,5 +1,6 @@
 """Shared, offline unittest runner. Daily reports are local; release evidence is explicit."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from datetime import datetime, timezone
 import io
@@ -116,9 +117,9 @@ def execute(cases, quick=False, stream=None):
     output = Tee(stream if stream is not None else sys.stdout)
     started = time.perf_counter()
     with ExitStack() as guards:
-        # A misclassified GUI or live socket must fail, never silently join quick.
+        # The WebView host and live sockets must stay out of offline unit tests.
         if quick:
-            for target in ('tkinter.Tk', 'webview.create_window', 'webview.start',
+            for target in ('webview.create_window', 'webview.start',
                            'socket.socket.connect', 'socket.socket.connect_ex'):
                 guards.enter_context(patch(target, side_effect=AssertionError('Quick suite forbids GUI/network access')))
         result = unittest.TextTestRunner(stream=output, verbosity=2, resultclass=TimedResult).run(unittest.TestSuite(cases))
@@ -130,21 +131,31 @@ def execute(cases, quick=False, stream=None):
             'tests': result.timings, 'output': output.capture.getvalue()}
 
 
+def _environment_command(args):
+    started = time.perf_counter()
+    try:
+        process = subprocess.run([sys.executable, *args], cwd=ROOT, text=True, encoding='utf-8',
+                                 errors='replace', capture_output=True, timeout=120,
+                                 env={**os.environ, 'PYTHONIOENCODING': 'utf-8'})
+        output, code = process.stdout + process.stderr, process.returncode
+    except subprocess.TimeoutExpired:
+        output, code = 'Environment check timed out.', 2
+    except OSError:
+        output, code = 'Environment check could not be started.', 2
+    return {'command': [sys.executable, *args], 'exit_code': code, 'output': output,
+            'seconds': round(time.perf_counter() - started, 4)}
+
+
 def environment_checks():
-    records = []
-    for args in (['scripts/doctor.py'], ['-m', 'pip', 'check'], ['-m', 'pip', 'freeze', '--all']):
-        print('Environment: ' + ' '.join(args), flush=True)
-        started = time.perf_counter()
-        try:
-            process = subprocess.run([sys.executable, *args], cwd=ROOT, text=True, encoding='utf-8',
-                                     errors='replace', capture_output=True, timeout=120,
-                                     env={**os.environ, 'PYTHONIOENCODING': 'utf-8'})
-            output, code = process.stdout + process.stderr, process.returncode
-        except subprocess.TimeoutExpired:
-            output, code = 'Environment check timed out.', 2
-        print(output, flush=True)
-        records.append({'command': [sys.executable, *args], 'exit_code': code, 'output': output,
-                        'seconds': round(time.perf_counter() - started, 4)})
+    commands = (['scripts/doctor.py'], ['-m', 'pip', 'check'], ['-m', 'pip', 'freeze', '--all'])
+    # Only independent environment probes overlap. map preserves evidence order
+    # and discovery still waits for every probe and the exact lock comparison.
+    print('Checking environment: doctor, pip check, pip freeze --all', flush=True)
+    with ThreadPoolExecutor(max_workers=len(commands)) as pool:
+        records = list(pool.map(_environment_command, commands))
+    for record in records:
+        print('Environment: ' + ' '.join(record['command'][1:]), flush=True)
+        print(record['output'], flush=True)
     installed = records[-1]['output'].splitlines()
     lock = (ROOT / 'requirements.lock').read_text('ascii').splitlines()
     matched = sorted(installed) == sorted(lock)

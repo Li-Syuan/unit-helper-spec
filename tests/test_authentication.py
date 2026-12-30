@@ -1,12 +1,9 @@
 import copy
 import tempfile
-import threading
-import time
-import tkinter as tk
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from desktop_app.authentication import authenticate, LoginSession, AuthenticationError
 from desktop_app.config import DEFAULT
@@ -73,11 +70,21 @@ class AuthenticationTests(unittest.TestCase):
         with self.assertRaises(AuthenticationError):session.current()
 
     def test_login_required_before_data_open_and_isolation(self):
-        from desktop_app.ui import launch
-        with patch('desktop_app.ui.load_config',side_effect=ValueError('PRIVATE')), patch('desktop_app.ui.tk.Tk') as window, patch('desktop_app.ui.messagebox.showerror') as message:
+        from desktop_app.web_app import launch
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch('desktop_app.config.data_directory', return_value=Path(directory)),
+            patch('desktop_app.config.load_config', side_effect=ValueError('PRIVATE')) as load,
+            patch('desktop_app.web_app.WebSession') as workspace,
+            patch('ctypes.windll.user32.MessageBoxW') as message,
+            patch('desktop_app.display.initialize_dpi'),
+            patch('desktop_app.branding.set_windows_identity'),
+        ):
             self.assertFalse(launch())
-            self.assertNotIn('PRIVATE',str(message.call_args))
-            window.return_value.destroy.assert_called_once()
+            load.assert_called_once()
+            message.assert_called_once()
+            self.assertNotIn('PRIVATE', str(message.call_args))
+            workspace.assert_not_called()
         with tempfile.TemporaryDirectory() as folder:
             root=Path(folder)/'untouched'
             config=copy.deepcopy(DEFAULT);config['identity_mode']='company'
@@ -131,73 +138,50 @@ class AuthenticationTests(unittest.TestCase):
             finally:session.close()
 
 
-class LoginViewTests(unittest.TestCase):
-    def test_demo_login_error_empty_success_and_company_stays_disabled(self):
-        from desktop_app.login_view import LoginView
-        with tempfile.TemporaryDirectory() as folder:
-            root=tk.Tk()
-            try:
-                with patch('desktop_app.login_view.authenticate') as company:
-                    view=LoginView(root,Path(folder),demo=True);root.update()
-                    view.submit();self.assertIn('請輸入',view.status.get())
-                    view.employee.set('admin');view.password.set('wrong');view.submit()
-                    self.pump(root,lambda:not view.pending)
-                    self.assertIn('錯誤',view.status.get());self.assertIsNone(view.result)
-                    view.password.set('admin');view.submit();view.submit()
-                    self.pump(root,lambda:view.result is not None)
-                    self.assertEqual(view.result.current()['mode'],'demo_login')
-                    self.assertEqual(view.password.get(),'');company.assert_not_called()
-                    self.assertFalse(list(Path(folder).glob('*.sqlite3')))
-                    view.result.close()
-            finally:root.destroy()
-            root=tk.Tk()
-            try:
-                view=LoginView(root,Path(folder));root.update()
-                self.assertIn('disabled',view.submit_button.state())
-                view.employee.set('admin');view.password.set('admin');view.submit()
-                self.assertIsNone(view.result);self.assertEqual(view.password.get(),'')
-                view.cancel()
-            finally:root.destroy()
+    def test_webview_demo_login_rejects_invalid_input_without_company_or_store(self):
+        from desktop_app.web_login import SignIn
+        with tempfile.TemporaryDirectory() as folder, patch('desktop_app.web_login.authenticate') as company:
+            opened = Mock()
+            gate = SignIn(opened, Path(folder))
+            self.assertIn('請輸入', gate.submit(' ', ''))
+            self.assertIn('錯誤', gate.submit('admin', 'wrong'))
+            opened.assert_not_called()
+            self.assertEqual(gate.submit('admin', 'admin'), '')
+            self.assertTrue(gate.submit('admin', 'admin'))
+            opened.assert_called_once()
+            identity, = opened.call_args.args
+            self.addCleanup(identity.close)
+            self.assertEqual(identity.current()['mode'], 'demo_login')
+            company.assert_not_called()
+            self.assertFalse(list(Path(folder).glob('*.sqlite3')))
 
-    def pump(self, root, predicate):
-        deadline=time.monotonic()+3
-        while not predicate() and time.monotonic()<deadline:
-            root.update();time.sleep(.01)
-        self.assertTrue(predicate())
-
-    def test_preview_themes_do_not_call_auth_or_open_data(self):
-        from desktop_app.login_view import LoginView
-        with tempfile.TemporaryDirectory() as folder, patch('desktop_app.about.publisher_info',return_value=dict(employee_id='尚未設定',name='尚未設定',phone='尚未設定')):
-            root=tk.Tk()
-            try:
-                with patch('desktop_app.login_view.authenticate') as auth:
-                    view=LoginView(root,Path(folder),preview=True)
-                    root.update()
-                    view.employee.set('TEST001');view.password.set('synthetic')
-                    view.submit()
-                    self.assertEqual(view.password.get(),'')
-                    self.assertIsNone(view.result);auth.assert_not_called()
-                    view.appearance.configure('light')
-                    root.update()
-                    self.assertTrue(view.submit_button.winfo_ismapped())
-                    view.cancel()
-                    self.assertFalse(list(Path(folder).glob('*.sqlite3')))
-            finally:root.destroy()
-
-    def test_double_click_and_cancel_discards_late_login(self):
-        from desktop_app.login_view import LoginView
-        release=threading.Event();entered=threading.Event();calls=[]
-        def provider(employee,password):
-            calls.append((employee,password));entered.set();release.wait(3);return grant()
-        with tempfile.TemporaryDirectory() as folder, patch('desktop_app.about.publisher_info',return_value=dict(employee_id='尚未設定',name='尚未設定',phone='尚未設定')):
-            root=tk.Tk()
-            try:
-                view=LoginView(root,Path(folder),provider=provider)
-                view.employee.set('TEST001');view.password.set('synthetic')
-                view.submit();view.submit()
-                self.assertTrue(entered.wait(1));self.assertEqual(view.password.get(),'')
-                view.cancel();release.set()
-                self.pump(root,lambda:not view.pending)
-                self.assertIsNone(view.result);self.assertEqual(len(calls),1)
-            finally:
-                release.set();root.destroy()
+    def test_webview_login_gate_preview_error_cancel_and_success(self):
+        from desktop_app.web_login import SignIn
+        opened = Mock()
+        with patch('desktop_app.web_login.authenticate') as login:
+            preview = SignIn(None)
+            self.assertTrue(preview.submit('test','ignored'))
+            login.assert_not_called()
+            gate = SignIn(opened)
+            gate._window = Mock()
+            login.side_effect = RuntimeError('sensitive details')
+            self.assertNotIn('sensitive', gate.submit('test','ignored'))
+            opened.assert_not_called()
+            session = LoginSession(grant())
+            def cancel_while_signing_in(*args):
+                self.assertTrue(gate.submit('test','second'))
+                self.assertFalse(gate._closing_window())
+                return session
+            login.side_effect = cancel_while_signing_in
+            self.assertTrue(gate.submit('test','ignored'))
+            gate._window.destroy.assert_called_once()
+            with self.assertRaises(AuthenticationError):
+                session.current()
+            opened.assert_not_called()
+            gate = SignIn(opened)
+            login.side_effect = None
+            login.return_value = LoginSession(grant())
+            self.assertEqual(gate.submit('test','ignored'),'')
+            self.assertTrue(gate.submit('test','ignored'))
+            opened.assert_called_once_with(login.return_value)
+            login.return_value.close()
